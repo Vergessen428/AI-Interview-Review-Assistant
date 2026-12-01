@@ -3,7 +3,11 @@
 import re
 from datetime import date
 
-from .question_evidence import question_exchanges
+from .pm_skills import PM_SKILLS
+from .question_evidence import question_exchanges, question_text
+
+
+_SKILL_IDS = {label: skill["id"] for skill in PM_SKILLS for label in (skill["id"], skill["name"])}
 
 
 def report_exchanges(interview):
@@ -79,6 +83,22 @@ def _interview_order(first, second):
     return (rounds[0] < rounds[1]) - (rounds[0] > rounds[1])
 
 
+def _task_skills(exchange):
+    labels = exchange.get("skills")
+    if not isinstance(labels, list):
+        return set()
+    return {_SKILL_IDS[label] for label in labels if isinstance(label, str) and label in _SKILL_IDS}
+
+
+def _conflicting_tasks(before, after):
+    if question_text(before["turns"][0]["text"]) == question_text(after["turns"][0]["text"]):
+        return False
+    first, second = _task_skills(before), _task_skills(after)
+    if not first or not second:
+        return False  # Older reviews can omit the skills entirely.
+    return not ((first & second) - {"structured_communication"})
+
+
 def answer_comparisons(items, sources):
     results = []
     seen = set()
@@ -88,6 +108,8 @@ def answer_comparisons(items, sources):
         before = _cited_exchange(item.get("before"), sources)
         after = _cited_exchange(item.get("after"), sources)
         if not before or not after or before["interview_id"] == after["interview_id"]:
+            continue
+        if _conflicting_tasks(before, after):
             continue
         order = _interview_order(before, after)
         if order < 0:

@@ -32,7 +32,7 @@ from core.data_lifecycle import (
 )
 from core.data_retention import apply_retention, normalise_retention_days, preview_retention
 from core.growth_memory import report_source_version, build_candidate_memory, read_related_interviews
-from core.interview_review import GrowthModelError, extract_job_description, generate_growth_report, generate_interview_review, generate_note_questions, sample_interview, sample_reviewed_interview
+from core.interview_review import GrowthModelError, extract_job_description, generate_growth_report, generate_interview_review, generate_note_questions, sample_reviewed_interview
 from core.interview_store import InterviewStore
 from core.local_store import StoreDataError
 from core.model_provider import ModelNotConfiguredError, build_model, load_dotenv
@@ -122,13 +122,7 @@ def seed_demo_data() -> None:
     if startup_recovery_status().get("recovery_required"):
         return
     if not STORE.records():
-        sample = sample_reviewed_interview()
-        review = sample.pop("review", None)
-        created = STORE.create(sample)
-        if review:
-            STORE.save_review(created["id"], review)
-    if DEMO_MODE and any(isinstance(item.get("review"), dict) for item in STORE.records()):
-        STORE.reconcile_validations()
+        STORE.load_demo(sample_reviewed_interview())
 
 
 def redact_company_for_model(value: Any, company: str) -> Any:
@@ -823,12 +817,8 @@ class AssistantHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "interview": STORE.create(payload)}, 201)
             return
         if path == "/api/interviews/demo":
-            sample = sample_reviewed_interview()
-            review = sample.pop("review", None)
-            created = STORE.create(sample)
-            if review:
-                created = STORE.save_review(created["id"], review) or created
-            self.send_json({"ok": True, "interview": created}, 201)
+            record, created = STORE.load_demo(sample_reviewed_interview())
+            self.send_json({"ok": True, "interview": record, "reused": not created}, 201 if created else 200)
             return
         if path == "/api/resumes":
             error = self.validate_resume(payload)

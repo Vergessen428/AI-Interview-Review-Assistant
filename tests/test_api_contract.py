@@ -8,6 +8,7 @@ import time
 import threading
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -207,6 +208,63 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(body["interview"]["review"]["schema_version"], "2.2")
         self.assertEqual(body["interview"]["review"]["score_summary"]["coach_score"], 60)
 
+        self.assertFalse(body["reused"])
+        status, reopened = self.request("POST", "/api/interviews/demo", {})
+        self.assertEqual((status, reopened["reused"], reopened["interview"]["id"]), (200, True, body["interview"]["id"]))
+
+    def _add_two_reviewed_interviews(self):
+        for date in ("2026-05-01", "2026-05-02"):
+            status, data = self.request("POST", "/api/interviews", {
+                "company": "合成测试公司", "role": "产品经理", "date": date,
+                "transcript": "面试官：怎么验证效果？\n候选人：我会看报名率。",
+            })
+            self.assertEqual(status, 201)
+            iid = data["interview"]["id"]
+            with patch.object(web_app, "build_model", return_value=SimpleNamespace(complete=lambda _: "{}")):
+                self.assertEqual(self.request("POST", "/api/interviews/" + iid + "/review", {})[0], 200)
+
+    def test_duplicate_demo_archive_is_readable_but_counted_once_in_memory_and_report(self):
+        sample = web_app.sample_reviewed_interview()
+        unreviewed = self.interviews.create(sample)
+        reviewed = self.interviews.create(sample)
+        self.interviews.save_review(reviewed["id"], sample["review"])
+        duplicate = self.interviews.create(sample)
+        self.interviews.save_review(duplicate["id"], sample["review"])
+        archive = Path(self.interviews.path)
+        snapshot = archive.read_bytes()
+        status, reopened = self.request("POST", "/api/interviews/demo", {})
+        self.assertEqual((status, reopened["interview"]["id"]), (200, reviewed["id"]))
+        status, data = self.request("GET", "/api/interviews")
+        self.assertEqual(status, 200)
+        excluded = {item["id"] for item in data["interviews"] if item["demo_duplicate"]}
+        self.assertEqual(excluded, {unreviewed["id"], duplicate["id"]})
+        for iid in excluded:
+            self.assertEqual(self.request("GET", "/api/interviews/" + iid)[0], 200)
+        status, data = self.request("GET", "/api/growth-memory")
+        memory = data["memory"]
+        self.assertEqual((status, memory["total_interviews"], memory["reviewed_interviews"], memory["demo_duplicate_count"]),
+                         (200, 2, 1, 2))  # setUp also created an unrelated unreviewed interview
+        self.assertEqual([r["id"] for r in memory["timeline"]], [reviewed["id"]])
+        self.assertEqual({r["source_interview_id"] for r in memory["recent_validations"]}, {reviewed["id"]})
+        with patch.object(web_app, "build_model") as provider:
+            status, data = self.request("POST", "/api/growth-report", {})
+            self.assertEqual((status, data["code"]), (400, "insufficient_reviews"))
+            provider.assert_not_called()
+        self.assertEqual(snapshot, archive.read_bytes())
+
+        # A new transcript at the same employer, position, round and date is independent.
+        other = self.interviews.create({**sample, "transcript": "面试官：怎么测量？\n候选人：我会通过对照实验测量。"})
+        self.interviews.save_review(other["id"], {"summary": "另一次面试。"})
+        model = Mock()
+        model.complete.return_value = "{}"
+        with patch.object(web_app, "build_model", return_value=model):
+            status, data = self.request("POST", "/api/growth-report", {})
+        self.assertEqual(status, 200, data)
+        records_sent = json.loads(model.complete.call_args.args[0].split("Reviewed interview records:\n")[1])
+        expected_sources = {(reviewed["id"], sample["date"]), (other["id"], sample["date"])}
+        self.assertEqual({(r["interview_id"], r["date"]) for r in records_sent}, expected_sources)
+        self.assertEqual({(r["id"], r["date"]) for r in data["memory"]["timeline"]}, expected_sources)
+
     def test_archived_training_labels_rebuilt_on_interview_memory_and_report_routes(self):
         tag = "metrics_experiment__attribution"
         quotes = ["我只看了报名总量。", "我直接用全站访问量。"]
@@ -252,8 +310,7 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(data["interview"]["review"]["action_plan"][0]["validation"]["status"], "inconclusive")
 
     def test_growth_report_route_reaches_provider_and_classifies_errors(self):
-        for _ in range(2):
-            self.assertEqual(self.request("POST", "/api/interviews/demo", {})[0], 201)
+        self._add_two_reviewed_interviews()
         path = "/api/growth-report"
         model = Mock()
         model.complete.return_value = '{"summary":"两场面试的合成报告"}'
@@ -305,8 +362,7 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(top["success_criterion"], "分子分母均为去重用户数")
 
     def test_growth_report_discards_result_if_sources_change_during_generation(self):
-        for _ in range(2):
-            self.assertEqual(self.request("POST", "/api/interviews/demo", {})[0], 201)
+        self._add_two_reviewed_interviews()
 
         def complete(_prompt):
             self.overrides.upsert("metrics_experiment__attribution", "归因练习", True)

@@ -13,6 +13,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from .demo_interview import is_builtin_demo, preferred_demo
 from .review_identity import identify_review, action_signature
 from .question_evidence import candidate_quote, question_exchanges, question_text
 from .local_store import read_json_value
@@ -46,7 +47,13 @@ class InterviewStore:
     def list(self) -> List[Dict[str, Any]]:
         with self._lock:
             records = self._read_all()
-        return [self._summary(record) for record in sorted(records, key=lambda item: item["updated_at"], reverse=True)]
+        chosen = preferred_demo(records)
+        summaries = []
+        for record in sorted(records, key=lambda item: item["updated_at"], reverse=True):
+            summary = self._summary(record)
+            summary["demo_duplicate"] = chosen is not None and record is not chosen and is_builtin_demo(record)
+            summaries.append(summary)
+        return summaries
 
     def get(self, interview_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -60,11 +67,30 @@ class InterviewStore:
         with self._lock:
             return copy.deepcopy(self._read_all())
 
-    def create(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _new_record(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         now = self._now()
         record = self._normalise(payload)
         record["jd_profile"] = normalise_jd_profile(record.get("job_description", ""), record.get("jd_analysis"), record.get("role", ""), record.get("jd_profile"))
         record.update({"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, "review": None})
+        return record
+
+    def load_demo(self, sample):
+        with self._lock:
+            records = self._read_all()
+            existing = preferred_demo(records)
+            if existing is not None:
+                return existing, False
+            record = self._new_record(sample)
+            record["review"] = copy.deepcopy(sample["review"])
+            identify_review(record["review"])
+            for action in record["review"].get("action_plan", []):
+                self._bind_action_source(action, record)
+            records.append(record)
+            self._write_all(records)
+            return record, True
+
+    def create(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        record = self._new_record(payload)
         with self._lock:
             records = self._read_all()
             records.append(record)
@@ -135,11 +161,7 @@ class InterviewStore:
                         for field in ("id", "done", "completed_at", "acceptance_status", "acceptance_note", "attempts", "training_progress", "validation"):
                             if field in previous:
                                 action[field] = copy.deepcopy(previous[field])
-                    action.setdefault("source_interview_id", interview_id)
-                    action.setdefault("source_interview_date", str(record.get("date", ""))[:20])
-                    action.setdefault("source_company", str(record.get("company", ""))[:120])
-                    action.setdefault("source_round_name", str(record.get("round_name", ""))[:80])
-                    action.setdefault("source_role", str(record.get("role", ""))[:120])
+                    self._bind_action_source(action, record)
                 archive.extend(item for item in unmatched if item.get("attempts") or item.get("done") or item.get("acceptance_note"))
                 identify_review(stored_review)
                 if archive:
@@ -151,6 +173,14 @@ class InterviewStore:
                 self._write_all(records)
                 return copy.deepcopy(record)
         return None
+
+    @staticmethod
+    def _bind_action_source(action, record):
+        action.setdefault("source_interview_id", record["id"])
+        action.setdefault("source_interview_date", str(record.get("date", ""))[:20])
+        action.setdefault("source_company", str(record.get("company", ""))[:120])
+        action.setdefault("source_round_name", str(record.get("round_name", ""))[:80])
+        action.setdefault("source_role", str(record.get("role", ""))[:120])
 
     @staticmethod
     def _action_source_key(action: Dict[str, Any]) -> str:

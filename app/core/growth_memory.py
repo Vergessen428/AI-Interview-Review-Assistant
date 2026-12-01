@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import re
 from typing import Any, Dict, List
 
+from .demo_interview import distinct_interviews
 from .review_identity import has_current_review
 from .question_evidence import transcript_turns
 from .pm_skills import PM_SKILL_DIMENSIONS, derive_role_family, gap_tag_ids
@@ -172,7 +173,7 @@ def _validation_for_action(source, action, later, indices):
 
 def compute_validations(records: List[Dict[str, Any]]) -> Dict[Any, Dict[str, Any]]:
     """Compare each action with the first compatible later interview covering its skill."""
-    reviewed = sorted((record for record in records if has_current_review(record)),
+    reviewed = sorted((record for record in distinct_interviews(records) if has_current_review(record)),
                       key=lambda r: (r.get("date") or "", r.get("created_at") or "", r.get("id") or ""))
     result = {}
     if not any(r["review"].get("action_plan") for r in reviewed):
@@ -198,7 +199,7 @@ def read_related_interviews(records: List[Dict[str, Any]], skill_id: str = "", g
     gap_id = str(gap_id or "").strip()
     rows = []
     for interview in sorted(
-        [item for item in records if has_current_review(item)],
+        [item for item in distinct_interviews(records) if has_current_review(item)],
         key=lambda item: str(item.get("date", "")),
         reverse=True,
     ):
@@ -397,7 +398,7 @@ def _summarise_gap(group):
 def report_source_version(interviews, gap_overrides):
     """Identify report inputs independently of snapshot times and question practice drafts."""
     digest = hashlib.sha256()
-    for record in interviews:
+    for record in distinct_interviews(interviews):
         if not has_current_review(record):
             continue
         review = record["review"]
@@ -430,6 +431,8 @@ def training_priority(action):
 
 def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict[str, Dict[str, Any]] = None) -> Dict[str, Any]:
     gap_overrides = gap_overrides if isinstance(gap_overrides, dict) else {}
+    stored_count = len(interviews)
+    interviews = distinct_interviews(interviews)
     reviewed = [item for item in interviews if has_current_review(item)]
     # Sort by date ascending so "latest" and trend are deterministic. A missing
     # date is treated as earliest, so undated records never masquerade as recent.
@@ -602,6 +605,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
         "reviewed_interviews": len(reviewed),
         "stale_review_count": sum(1 for item in interviews if item.get("review_stale")),
         "total_interviews": len(interviews),
+        "demo_duplicate_count": stored_count - len(interviews),
         "recurring_gaps": recurring_gaps,
         "skill_summary": skill_summary,
         "open_action_count": len(open_actions),

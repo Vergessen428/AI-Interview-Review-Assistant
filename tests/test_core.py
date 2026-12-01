@@ -590,6 +590,27 @@ class GrowthMemoryTests(unittest.TestCase):
         later["jd_profile"] = {"role_family": "growth"}
         self.assertEqual(compute_validations([source, later])[("i1", "a1")]["status"], "pending")
 
+    def test_cross_company_validation_requires_matching_position_and_candidate_evidence(self):
+        source = self._validation_record("i1", "2026-01-01", 2, company="合成甲公司", role="AI 产品经理")
+        source["review"]["action_plan"] = [{"id": "a1", "source_skill_ids": ["metrics_experiment"]}]
+        for role, family, material, expected in (
+            ("ai产品经理", "ai_product", "候选人：我定义了报名转化率。", "supported"),
+            ("AI 商业化产品经理", "ai_product", "候选人：我定义了报名转化率。", "pending"),
+            ("ai产品经理", "growth", "候选人：我定义了报名转化率。", "pending"),
+            ("ai产品经理", "ai_product", "面试官：我定义了报名转化率。", "pending"),
+        ):
+            with self.subTest(role=role, family=family, transcript=material):
+                target = self._validation_record("i2", "2026-02-01", 4, company="合成乙公司", role=role)
+                target["jd_profile"]["role_family"] = family
+                target["transcript"] = material
+                result = compute_validations([source, target])[("i1", "a1")]
+                self.assertEqual(result["status"], expected)
+                if expected == "pending":
+                    self.assertEqual(result["interview_id"], "")
+                    self.assertIsNone(result["delta"])
+                else:
+                    self.assertEqual((result["interview_id"], result["delta"]), ("i2", 2))
+
     def test_validation_skips_uncovered_interview_and_reports_falling_score(self):
         source = self._validation_record("i1", "2026-01-01", 4)
         action = {"id": "a1", "action": "解释报名率", "source_skill_ids": ["metrics_experiment"]}
@@ -654,6 +675,7 @@ class GrowthMemoryTests(unittest.TestCase):
         interviews = []
         for index, outcome in enumerate(["passed", "passed", "failed", "failed"]):
             item = sample_reviewed_interview()
+            item["date"] = "2026-09-%02d" % (index + 1)
             item["id"] = str(index)
             item["outcome"] = outcome
             item["review"]["score_summary"].pop("coach_score", None)
@@ -1249,15 +1271,11 @@ class ResearchStoreTests(unittest.TestCase):
 
 class DemoSeedTests(unittest.TestCase):
     def test_seeded_sample_carries_a_full_review(self):
-        # Mirrors seed_demo_data: create strips review, so it must be re-attached.
         with tempfile.TemporaryDirectory() as tmp:
             store = InterviewStore(os.path.join(tmp, "interviews.json"))
-            sample = sample_reviewed_interview()
-            review = sample.pop("review", None)
-            created = store.create(sample)
-            self.assertIsNone(created["review"])  # create() always nulls review
-            store.save_review(created["id"], review)
-            fetched = store.get(created["id"])
+            record, created = store.load_demo(sample_reviewed_interview())
+            self.assertTrue(created)
+            fetched = store.get(record["id"])
             self.assertIsInstance(fetched["review"], dict)
             self.assertTrue(fetched["review"]["skill_diagnosis"])
             self.assertTrue(store.list()[0]["has_review"])

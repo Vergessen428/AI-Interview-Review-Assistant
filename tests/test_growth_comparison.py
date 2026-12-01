@@ -67,9 +67,10 @@ class GrowthComparisonTests(unittest.TestCase):
         with patch.object(api.web_app, "build_model", return_value=model):
             reviews = []
             ids = []
+            companies = ["合成甲公司", "合成乙公司"]
             for i, material in enumerate([transcript(), transcript(proactive)]):
                 status, response = contract.request("POST", "/api/interviews", {
-                    "date": f"2026-04-0{i+1}", "company": "合成公司", "role": "PM", "transcript": material,
+                    "date": f"2026-04-0{i+1}", "company": companies[i], "role": "PM", "transcript": material,
                 })
                 self.assertEqual(status, 201)
                 iid = response["interview"]["id"]
@@ -82,9 +83,12 @@ class GrowthComparisonTests(unittest.TestCase):
             self.assertEqual(reviews[0]["score_summary"]["coach_score"], 60)
             status, response = contract.request("POST", "/api/growth-report", {})
             self.assertEqual(status, 200, response)
+        self.assertEqual(response["report"]["question_evidence_coverage"], {"reviewed": 2, "with_exchanges": 2})
         [comparison] = response["report"]["answer_comparisons"]
         self.assertEqual(comparison["next_step"], NEXT_STEP)
+        self.assertTrue(comparison["chronological"])
         self.assertEqual([source["interview_id"] for source in comparison["sources"]], ids)
+        self.assertEqual([source["company"] for source in comparison["sources"]], companies)
         self.assertEqual([s["cited_line"] for s in comparison["sources"]], [4, 2 if proactive else 4])
         for source in comparison["sources"]:
             self.assertEqual([t["stage"] for t in source["turns"]], ["question", "first_answer", "follow_up", "supplement"])
@@ -95,6 +99,39 @@ class GrowthComparisonTests(unittest.TestCase):
 
     def test_twice_prompted_at_equal_scores(self):
         self.assertIn("两场都在追问后", self.exercise_comparison(False))
+
+    def test_cross_company_questions_require_compatible_tasks_when_both_are_tagged(self):
+        from core.growth_comparison import answer_comparisons, report_exchanges
+
+        def exchange(iid, question, answer, skills):
+            return report_exchanges({
+                "id": iid, "date": "2026-04-0" + iid, "company": "合成公司" + iid, "role": "产品经理",
+                "transcript": f"面试官：{question}\n候选人：{answer}",
+                "review": {"questions": [{"question": question, "skills": skills}]},
+            })[0]
+
+        prior = exchange("1", QUESTION, FIRST, ["metrics_experiment", "structured_communication"])
+        for question, answer, skills, expected in (
+            ("怎么跟研发协调排期？", "我先核对人力和上线日。", ["execution_collaboration"], False),
+            ("怎么跟研发协调排期？", "我先核对人力和上线日。", ["推进与协作", "结构化表达"], False),
+            ("你会怎样安排回答顺序？", "我先给结论再说依据。", ["结构化表达"], False),
+            ("怎样排除同期促销的影响？", CONTROL, ["指标与实验"], True),
+            (QUESTION, CONTROL, ["execution_collaboration"], True),
+            ("怎样排除同期促销的影响？", CONTROL, [], True),
+            ("怎样排除同期促销的影响？", CONTROL, ["旧标签"], True),
+        ):
+            with self.subTest(question=question, skills=skills):
+                current = exchange("2", question, answer, skills)
+                sources = {s["source_id"]: s for s in (prior, current)}
+                proposal = {
+                    "before": {"source_id": prior["source_id"], "line": 2},
+                    "after": {"source_id": current["source_id"], "line": 2},
+                    "title": "归因", "interpretation": "首答提出对照组。", "next_step": NEXT_STEP,
+                }
+                results = answer_comparisons([proposal], sources)
+                self.assertEqual(bool(results), expected)
+                if expected:
+                    self.assertEqual([r["turns"][0]["text"] for r in results[0]["sources"]], [QUESTION, question])
 
     def test_same_day_rounds_and_unknown_order(self):
         from core.growth_comparison import answer_comparisons, report_exchanges
@@ -114,6 +151,11 @@ class GrowthComparisonTests(unittest.TestCase):
         }
         ordered, = answer_comparisons([proposed], refs)
         self.assertTrue(ordered["chronological"])
+        # Two employers' round numbers do not establish the order of interviews on the same day.
+        after["company"] = "另一家合成公司"
+        cross_company, = answer_comparisons([proposed], refs)
+        self.assertFalse(cross_company["chronological"])
+        self.assertNotIn(proposed["interpretation"], cross_company["interpretation"])
         after.update(round_name="", date="")
         neutral, = answer_comparisons([proposed], refs)
         self.assertFalse(neutral["chronological"])
@@ -127,11 +169,13 @@ class GrowthComparisonTests(unittest.TestCase):
         quotes = ["我只比较了上线前后的变化。", "只看涨幅，没有安排对照实验。"]
         gap_key = "metrics_experiment__attribution"
         records = [{
-            "id": str(i), "company": "合成", "transcript": "候选人：" + quote,
+            "id": str(i), "company": ("合成甲公司", "合成乙公司")[i], "role": ("增长产品经理", "策略产品经理")[i],
+            "transcript": "候选人：" + quote,
             "review": {"gaps": [{"title": "归因", "canonical_gap_id": gap_key, "evidence": quote}]},
         } for i, quote in enumerate(quotes)]
         memory = build_candidate_memory(records)
         self.assertEqual(memory["recurring_gaps"][0]["status"], "compare")
+        self.assertEqual(_normalise_growth_report({}, memory)["recurring_patterns"], [])
         unsupported = "未经核对的结论"
         raw = {key: unsupported for key in ("summary", "stage_assessment", "data_quality")}
         refs = [{"interview_id": str(i), "evidence": quote} for i, quote in enumerate(quotes)]
