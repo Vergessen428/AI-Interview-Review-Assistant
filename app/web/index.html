@@ -3,22 +3,44 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>秋招助手 V3</title>
+  <title>秋招助手 · 面试工作台</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <section class="login-gate" id="login-gate" hidden><form id="login-form" class="login-panel"><span class="brand-mark">Q</span><p class="eyebrow">PRIVATE WORKSPACE</p><h1>秋招助手</h1><p>输入部署时设置的访问口令后继续。</p><label><span>访问口令</span><input id="access-token" type="password" autocomplete="current-password" required /></label><button class="primary-button" type="submit" id="login-button">进入工作台</button><p class="login-error" id="login-error" hidden></p></form></section>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">Q</span><div><p class="eyebrow">AUTUMN 2026</p><h1>秋招助手</h1></div></div>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">Q</span>
+        <div><p class="eyebrow">AUTUMN PM COACH</p><h1>秋招助手</h1></div>
+      </div>
       <nav class="main-nav" aria-label="主导航">
-        <button class="nav-button active" type="button" data-view="review-view">面试复盘</button>
-        <button class="nav-button" type="button" data-view="research-view">面经资料库 <span id="research-nav-count">0</span></button>
-        <button class="nav-button" type="button" data-view="growth-view">成长报告</button>
-        <button class="nav-button" type="button" data-view="resume-view">简历库</button>
+        <button class="nav-button active" type="button" data-view="review-view" aria-controls="review-view" aria-current="page">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 10.5a7.5 7.5 0 0 1-7.5 7.5H8l-4.5 3v-9.5a8.5 8.5 0 0 1 17-1Z"/><path d="M8 9h7m-7 4h4"/></svg>
+          面试复盘
+        </button>
+        <button class="nav-button" type="button" data-view="research-view" aria-controls="research-view">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5.5c3-1 6-.6 9 1.4 3-2 6-2.4 9-1.4v13c-3-1-6-.6-9 1.4-3-2-6-2.4-9-1.4zM12 7v13"/></svg>
+          面经资料库 <span id="research-nav-count">0</span>
+        </button>
+        <button class="nav-button" type="button" data-view="growth-view" aria-controls="growth-view">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v15h16M7 14l4-4 3 2 6-7m-5 0h5v5"/></svg>
+          成长报告
+        </button>
+        <button class="nav-button" type="button" data-view="resume-view" aria-controls="resume-view">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3.5h8l4.5 4.5v12.5H6zM14 3.5V8h4.5m-9 4.5h6m-6 4h4"/></svg>
+          简历库
+        </button>
       </nav>
-      <div class="sidebar-actions"><button class="primary-button" id="new-interview" type="button">新建面试复盘</button><button class="secondary-button" id="load-demo" type="button">载入演示档案</button></div>
-      <div class="sidebar-heading"><p class="eyebrow">INTERVIEWS</p><span id="interview-total">0</span></div>
+      <div class="sidebar-actions">
+        <button class="primary-button" id="new-interview" type="button"><span aria-hidden="true">+</span>新建面试复盘</button>
+        <button class="secondary-button" id="load-demo" type="button">载入演示档案</button>
+      </div>
+      <div class="sidebar-heading"><h2>面试档案</h2><span id="interview-total">0</span></div>
+      <label id="archive-filter-wrap" hidden>
+        <span id="archive-filter-label">筛选公司</span>
+        <select id="archive-filter"><option value="">全部公司</option></select>
+      </label>
       <nav class="interview-list" id="interview-list" aria-label="面试档案"></nav>
       <div class="local-note"><span class="local-dot"></span><p>资料默认保存在本机。转写、复盘和搜索仅在你主动发起时调用 Gemini。</p></div>
     </aside>
@@ -57,9 +79,9 @@
       </section>
 
       <section class="view" id="growth-view">
-        <section class="view-header"><div><p class="eyebrow">LONG-TERM MEMORY</p><h3>阶段成长报告</h3><p>只基于已生成复盘的面试记录。单场证据与跨场趋势分开呈现，避免把猜测当结论；结果反馈是自报训练信号，不是招聘预测。</p></div><button class="primary-button" id="generate-growth" type="button">生成阶段报告</button></section>
+        <section class="view-header"><div><p class="eyebrow">LONG-TERM MEMORY</p><h3>阶段成长报告</h3><p>生成报告时，会将复盘摘要、长期记忆和已定位的问答原话发送给配置的模型，用于比较回答变化。</p></div><button class="primary-button" id="generate-growth" type="button" disabled>生成阶段报告</button></section>
+        <section class="panel growth-report"><div class="panel-heading"><div><p class="eyebrow">CROSS-STAGE REVIEW</p><h3>报告</h3></div><span class="review-state" id="growth-state">等待数据</span></div><div id="growth-empty" class="review-empty compact"><div class="empty-mark">+</div><p>完成两场面试复盘后，即可生成跨场成长报告。</p></div><div id="growth-content" hidden></div></section>
         <section class="memory-grid"><div class="panel"><p class="eyebrow">MEMORY SNAPSHOT</p><div id="memory-summary" class="memory-summary"></div></div><div class="panel"><p class="eyebrow">PM COACHING SKILLS</p><div id="skill-list" class="skill-list"></div></div></section>
-        <section class="panel growth-report"><div class="panel-heading"><div><p class="eyebrow">CROSS-STAGE REVIEW</p><h3>报告</h3></div><span class="review-state" id="growth-state">等待数据</span></div><div id="growth-empty" class="review-empty compact"><div class="empty-mark">+</div><p>完成至少一场面试复盘后，在这里生成跨阶段分析。</p></div><div id="growth-content" hidden></div></section>
         <section class="panel data-controls"><div class="panel-heading"><div><p class="eyebrow">LOCAL DATA LIFECYCLE</p><h3>数据管理</h3></div><span class="save-state" id="data-state">本地数据</span></div><p class="subtle">导出和备份包含本地记录；清理正文不会删除已经生成的结构化复盘，但会标记原始证据已被清除。保留策略默认不自动运行。</p><div class="data-actions"><button class="secondary-button compact-button" id="export-data" type="button">导出 JSON</button><button class="secondary-button compact-button" id="create-backup" type="button">创建本地备份</button><select id="backup-select"><option value="">选择本地备份</option></select><button class="secondary-button compact-button" id="restore-backup" type="button">恢复备份</button><button class="text-button" id="clear-transcripts" type="button">清除历史转写</button><button class="text-button" id="clear-research" type="button">清除面经正文</button><label class="retention-field"><span>保留天数</span><input id="retention-days" type="number" min="1" max="3650" placeholder="例如 180" /></label><button class="secondary-button compact-button" id="retention-preview" type="button">预览保留策略</button><button class="text-button" id="retention-apply" type="button">执行保留策略</button></div></section>
       </section>
 

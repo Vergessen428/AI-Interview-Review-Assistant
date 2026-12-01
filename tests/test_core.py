@@ -104,6 +104,12 @@ class ReviewNormaliseTests(unittest.TestCase):
             "recurring_gaps": [{
                 "canonical_gap_id": "metrics_experiment__attribution",
                 "title": "归因意识",
+                "status": "recurring",
+                "repeat_reason": "只看总量，缺少对照组",
+                "repeated_sources": [
+                    {"interview_id": "a", "evidence": "没有对照组。"},
+                    {"interview_id": "b", "evidence": "只看总量。"},
+                ],
                 "occurrences": 2,
                 "sources": [{"company": "示例公司", "round_name": "一面", "date": "2026-01-01", "evidence": "没有对照组。"}],
             }],
@@ -131,6 +137,26 @@ class ReviewNormaliseTests(unittest.TestCase):
         self.assertEqual(report["priority_training"][0]["action"], "重写指标归因")
         self.assertTrue(report["report_grounding"]["grounded"])
         self.assertNotIn("fabricated", str(report["recurring_patterns"]))
+
+    def test_training_priority_requires_a_cited_interview_for_repeat_evidence(self):
+        gap = "metrics_experiment__attribution"
+        memory = {"recurring_gaps": [{
+            "canonical_gap_id": gap, "status": "recurring", "repeat_reason": "没有比较基线",
+            "repeated_sources": [{"interview_id": "a", "evidence": "我只看总量"},
+                                 {"interview_id": "b", "evidence": "我按总人数看"}],
+        }], "open_actions": [
+            {"action": iid, "source_interview_id": iid, "source_date": date,
+             "priority": "中", "source_gap_ids": [gap]}
+            for iid, date in [("a", "2026-01-01"), ("b", "2026-02-01"), ("c", "2026-03-01")]
+        ]}
+        actions = _normalise_growth_report({}, memory)["priority_training"]
+        self.assertEqual([item["action"] for item in actions], ["b", "a", "c"])
+        self.assertIn("没有比较基线", actions[0]["why_now"])
+        self.assertNotIn("没有比较基线", actions[-1]["why_now"])
+        memory["open_actions"] = []
+        practice = _normalise_growth_report({}, memory)["priority_training"][0]
+        self.assertEqual(practice["source_interview_id"], "a")
+        self.assertIn("我只看总量", practice["success_criterion"])
 
     def test_growth_report_surfaces_mixed_scoring_warning(self):
         memory = {
@@ -169,7 +195,7 @@ class ReviewNormaliseTests(unittest.TestCase):
         fixture_path = os.path.join(os.path.dirname(__file__), "fixtures", "quality_gold_cases.json")
         report = evaluate_quality_gold_fixtures(fixture_path)
         self.assertTrue(report["all_passed"])
-        self.assertEqual(report["output_count"], 15)
+        self.assertEqual(report["output_count"], 18)
         self.assertEqual(report["comparison_failures"], 0)
         fabricated = report["cases"][0]["outputs"][2]
         self.assertFalse(fabricated["actual_pass"])
@@ -320,7 +346,7 @@ class ReviewNormaliseTests(unittest.TestCase):
                 {"question": "伪造证据", "evidence": "转化率提升 30%"},
                 {"question": "有原文证据", "evidence": "我把需求拆成两期。"},
             ],
-        }, transcript="我把需求拆成两期。")
+        }, transcript="面试官：有原文证据\n候选人：我把需求拆成两期。 ")
         self.assertEqual(
             [item["evidence_quality"] for item in review["questions"]],
             ["missing", "unverified", "verified"],
@@ -530,8 +556,9 @@ class GrowthMemoryTests(unittest.TestCase):
     def _validation_record(self, iid, date, score, gaps=None, evidence="我定义了报名转化率。", company="C", role="AI 产品经理"):
         return {
             "id": iid, "company": company, "role": role, "date": date,
-            "jd_profile": {"role_family": "ai_product"},
+            "jd_profile": {"role_family": "ai_product"}, "transcript": "候选人：" + evidence,
             "review": {
+                "scored_by": {"provider":"test", "model":"test", "prompt_version":"1", "rubric_version":"1"},
                 "gaps": gaps or [],
                 "skill_diagnosis": [{"skill_id": "metrics_experiment", "exact_score": score, "evidence": evidence, "dimensions": [{"id": "definition", "status": "observed", "evidence": evidence}]}],
                 "action_plan": [],
@@ -548,11 +575,11 @@ class GrowthMemoryTests(unittest.TestCase):
         self.assertEqual(validation["delta"], 0.6)
         self.assertEqual(validation["evidence"], "我定义了报名转化率。")
 
-    def test_validation_is_partial_when_gap_persists_or_score_is_flat(self):
+    def test_validation_is_inconclusive_when_only_tag_matches(self):
         source = self._validation_record("i1", "2026-01-01", 2.0, [{"canonical_gap_id": "metrics_experiment__attribution", "title": "归因"}])
         source["review"]["action_plan"] = [{"id": "a1", "source_skill_ids": ["metrics_experiment"], "source_gap_ids": ["metrics_experiment__attribution"]}]
         later = self._validation_record("i2", "2026-01-02", 2.0, [{"canonical_gap_id": "metrics_experiment__attribution", "title": "归因"}])
-        self.assertEqual(compute_validations([source, later])[("i1", "a1")]["status"], "partially")
+        self.assertEqual(compute_validations([source, later])[("i1", "a1")]["status"], "inconclusive")
 
     def test_validation_pending_when_later_interview_does_not_cover_skill_or_family(self):
         source = self._validation_record("i1", "2026-01-01", 2.0, [{"canonical_gap_id": "metrics_experiment__attribution", "title": "归因"}])
@@ -563,9 +590,49 @@ class GrowthMemoryTests(unittest.TestCase):
         later["jd_profile"] = {"role_family": "growth"}
         self.assertEqual(compute_validations([source, later])[("i1", "a1")]["status"], "pending")
 
+    def test_cross_company_validation_requires_matching_position_and_candidate_evidence(self):
+        source = self._validation_record("i1", "2026-01-01", 2, company="合成甲公司", role="AI 产品经理")
+        source["review"]["action_plan"] = [{"id": "a1", "source_skill_ids": ["metrics_experiment"]}]
+        for role, family, material, expected in (
+            ("ai产品经理", "ai_product", "候选人：我定义了报名转化率。", "supported"),
+            ("AI 商业化产品经理", "ai_product", "候选人：我定义了报名转化率。", "pending"),
+            ("ai产品经理", "growth", "候选人：我定义了报名转化率。", "pending"),
+            ("ai产品经理", "ai_product", "面试官：我定义了报名转化率。", "pending"),
+        ):
+            with self.subTest(role=role, family=family, transcript=material):
+                target = self._validation_record("i2", "2026-02-01", 4, company="合成乙公司", role=role)
+                target["jd_profile"]["role_family"] = family
+                target["transcript"] = material
+                result = compute_validations([source, target])[("i1", "a1")]
+                self.assertEqual(result["status"], expected)
+                if expected == "pending":
+                    self.assertEqual(result["interview_id"], "")
+                    self.assertIsNone(result["delta"])
+                else:
+                    self.assertEqual((result["interview_id"], result["delta"]), ("i2", 2))
+
+    def test_validation_skips_uncovered_interview_and_reports_falling_score(self):
+        source = self._validation_record("i1", "2026-01-01", 4)
+        action = {"id": "a1", "action": "解释报名率", "source_skill_ids": ["metrics_experiment"]}
+        source["review"]["action_plan"] = [action]
+        uncovered = self._validation_record("i2", "2026-01-02", 5)
+        uncovered["transcript"] = "面试官：我定义了报名转化率。"
+        later = self._validation_record("i3", "2026-01-03", 3)
+        action["validation"] = {"status": "partially", "interview_id": "i2"}
+        records = [source, uncovered, later]
+        validation = build_candidate_memory(records)["recent_validations"][0]
+        self.assertEqual((validation["status"], validation["interview_id"], validation["delta"]),
+                         ("inconclusive", "i3", -1))
+        self.assertEqual(validation["action"], action["action"])
+        self.assertIn("2026-01-03", validation["target_label"])
+        later["review"]["skill_diagnosis"][0]["exact_score"] = 5
+        self.assertEqual(compute_validations(records)[("i1", "a1")]["status"], "supported")
+        later["review"]["scored_by"]["model"] = "different"
+        self.assertIsNone(compute_validations(records)[("i1", "a1")]["delta"])
+
     def test_related_history_is_bounded_and_does_not_return_transcript(self):
         record = self._validation_record("i1", "2026-01-01", 2.0, [{"canonical_gap_id": "metrics_experiment__attribution", "title": "归因", "evidence": "指标证据"}])
-        record["transcript"] = "完整私密转写，不应返回"
+        record["transcript"] = "候选人：这是能够核实的指标证据。\n完整私密转写，不应返回"
         rows = read_related_interviews([record], gap_id="metrics_experiment__attribution", limit=9)
         self.assertLessEqual(len(rows), 3)
         self.assertNotIn("transcript", json.dumps(rows, ensure_ascii=False))
@@ -608,6 +675,7 @@ class GrowthMemoryTests(unittest.TestCase):
         interviews = []
         for index, outcome in enumerate(["passed", "passed", "failed", "failed"]):
             item = sample_reviewed_interview()
+            item["date"] = "2026-09-%02d" % (index + 1)
             item["id"] = str(index)
             item["outcome"] = outcome
             item["review"]["score_summary"].pop("coach_score", None)
@@ -1203,15 +1271,11 @@ class ResearchStoreTests(unittest.TestCase):
 
 class DemoSeedTests(unittest.TestCase):
     def test_seeded_sample_carries_a_full_review(self):
-        # Mirrors seed_demo_data: create strips review, so it must be re-attached.
         with tempfile.TemporaryDirectory() as tmp:
             store = InterviewStore(os.path.join(tmp, "interviews.json"))
-            sample = sample_reviewed_interview()
-            review = sample.pop("review", None)
-            created = store.create(sample)
-            self.assertIsNone(created["review"])  # create() always nulls review
-            store.save_review(created["id"], review)
-            fetched = store.get(created["id"])
+            record, created = store.load_demo(sample_reviewed_interview())
+            self.assertTrue(created)
+            fetched = store.get(record["id"])
             self.assertIsInstance(fetched["review"], dict)
             self.assertTrue(fetched["review"]["skill_diagnosis"])
             self.assertTrue(store.list()[0]["has_review"])

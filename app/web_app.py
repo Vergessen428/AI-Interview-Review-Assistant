@@ -31,11 +31,11 @@ from core.data_lifecycle import (
     read_backup,
 )
 from core.data_retention import apply_retention, normalise_retention_days, preview_retention
-from core.growth_memory import build_candidate_memory, read_related_interviews
-from core.interview_review import extract_job_description, generate_growth_report, generate_interview_review, generate_note_questions, sample_interview, sample_reviewed_interview
+from core.growth_memory import report_source_version, build_candidate_memory, read_related_interviews
+from core.interview_review import GrowthModelError, extract_job_description, generate_growth_report, generate_interview_review, generate_note_questions, sample_reviewed_interview
 from core.interview_store import InterviewStore
 from core.local_store import StoreDataError
-from core.model_provider import build_model, load_dotenv
+from core.model_provider import ModelNotConfiguredError, build_model, load_dotenv
 from core.multipart import parse_multipart
 from core.memory_override_store import MemoryOverrideStore
 from core.pm_skills import normalise_jd_profile, public_skills
@@ -122,13 +122,7 @@ def seed_demo_data() -> None:
     if startup_recovery_status().get("recovery_required"):
         return
     if not STORE.records():
-        sample = sample_reviewed_interview()
-        review = sample.pop("review", None)
-        created = STORE.create(sample)
-        if review:
-            STORE.save_review(created["id"], review)
-    if DEMO_MODE and any(isinstance(item.get("review"), dict) for item in STORE.records()):
-        STORE.reconcile_validations()
+        STORE.load_demo(sample_reviewed_interview())
 
 
 def redact_company_for_model(value: Any, company: str) -> Any:
@@ -319,6 +313,8 @@ def run_review_request(interview_id: str, payload: Dict[str, Any]) -> Dict[str, 
     record = STORE.get(interview_id)
     if record is None:
         raise ValueError("未找到这场面试。")
+    if not record.get("transcript", "").strip():
+        raise ValueError("请先补充转写，再生成单场复盘。")
     model = build_model()
     company = record.get("company", "")
     redact_company = payload.get("redact_company") is True
@@ -339,7 +335,7 @@ def run_review_request(interview_id: str, payload: Dict[str, Any]) -> Dict[str, 
         memory,
         read_related_fn=read_related,
     )
-    saved = STORE.save_review(interview_id, review)
+    saved = STORE.save_review(interview_id, review, expected_transcript=record["transcript"])
     if saved is None:
         raise ValueError("保存复盘失败。")
     STORE.reconcile_validations()
@@ -821,12 +817,8 @@ class AssistantHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "interview": STORE.create(payload)}, 201)
             return
         if path == "/api/interviews/demo":
-            sample = sample_reviewed_interview()
-            review = sample.pop("review", None)
-            created = STORE.create(sample)
-            if review:
-                created = STORE.save_review(created["id"], review) or created
-            self.send_json({"ok": True, "interview": created}, 201)
+            record, created = STORE.load_demo(sample_reviewed_interview())
+            self.send_json({"ok": True, "interview": record, "reused": not created}, 201 if created else 200)
             return
         if path == "/api/resumes":
             error = self.validate_resume(payload)
@@ -990,19 +982,31 @@ class AssistantHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "速记问卷生成失败，请检查 Gemini 网络与配额后重试。"}, 502)
             return
         if path == "/api/growth-report":
-            records = STORE.records()
-            if not any(isinstance(record.get("review"), dict) for record in records):
-                self.send_json({"ok": False, "error": "至少先完成一场面试复盘，才能生成阶段报告。"}, 400)
-                return
             try:
-                model = build_model()
+                records = STORE.records()
                 memory = build_candidate_memory(records, MEMORY_OVERRIDES.list())
+                if memory["stage"] == "cold_start":
+                    message = "至少需要两场已完成的复盘，才能生成成长报告。"
+                    if memory["stale_review_count"]:
+                        message += "有转写已变更的档案，请重新复盘。"
+                    self.send_json({"ok": False, "code": "insufficient_reviews", "error": message}, 400)
+                    return
+                model = build_model()
                 report = generate_growth_report(model, records, memory)
+                if report_source_version(STORE.records(), MEMORY_OVERRIDES.list()) != memory["report_version"]:
+                    self.send_json({"ok": False, "code": "report_sources_changed", "error": "生成期间复盘资料发生变化，请按最新资料重新生成。"}, 409)
+                    return
+            except StoreDataError:
+                raise  # Preserve the shared store-recovery response.
+            except ModelNotConfiguredError as exc:
+                self.send_json({"ok": False, "code": "model_not_configured", "error": str(exc)}, 503)
+            except GrowthModelError as exc:
+                self.send_json({"ok": False, "code": "model_service_error", "error": str(exc)}, 502)
+            except Exception as exc:
+                OP_LOG.emit("growth_report_error", {"route": path, "error_code": type(exc).__name__})
+                self.send_json({"ok": False, "code": "internal_error", "error": "生成成长报告时出现程序内部错误。"}, 500)
+            else:
                 self.send_json({"ok": True, "report": report, "memory": memory})
-            except RuntimeError as exc:
-                self.send_json({"ok": False, "error": str(exc)}, 503)
-            except Exception:
-                self.send_json({"ok": False, "error": "阶段报告生成失败，请检查 Gemini 网络与配额后重试。"}, 502)
             return
         if path == "/api/extract-jd":
             raw_jd = str(payload.get("job_description", "")).strip()
@@ -1018,6 +1022,17 @@ class AssistantHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "JD 提取失败，请检查 Gemini 网络与配额后重试。"}, 502)
             return
         parts = self.path_parts(path)
+        if len(parts) == 6 and parts[:2] == ["api", "interviews"] and parts[3] == "questions" and parts[5] == "attempts":
+            try:
+                updated = STORE.add_question_attempt(parts[2], parts[4], payload.get("advice_id"), payload.get("response"))
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            if updated is None:
+                self.send_json({"ok": False, "error": "未找到对应的题目或建议，请刷新后重试。"}, 404)
+            else:
+                self.send_json({"ok": True, "interview": updated})
+            return
         if len(parts) == 6 and parts[:2] == ["api", "interviews"] and parts[3] == "actions" and parts[5] == "attempts":
             try:
                 updated = STORE.add_action_attempt(

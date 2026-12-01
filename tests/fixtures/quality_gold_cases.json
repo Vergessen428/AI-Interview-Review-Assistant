@@ -110,7 +110,8 @@
     "id": "multi_round_missing_quantification",
     "transcript": "面试官追问这个项目带来了什么结果。我回答：用户反馈变好了，核心流程也顺了。面试官继续问提升了多少，我没有给出具体数字，只说后面感觉转化不错。",
     "gold": {
-      "annotation_version": "pm-gold-2026-07-14",
+      "annotation_version": "pm-gold-question-source-v2",
+      "annotation_note": "保留历史模型原始输出。两份输出都改写了面试原问，现有速记无法定位本题对应说话人的引文。",
       "score_ranges": {"structured_communication": [1, 4]},
       "unscored_skill_ids": ["metrics_experiment"],
       "required_gap_ids": ["metrics_experiment__quantify"],
@@ -126,7 +127,8 @@
     "outputs": [
       {
         "label": "model_a",
-        "expected_pass": true,
+        "expected_pass": false,
+        "expected_issues": ["follow_up_evidence"],
         "review": {
           "scored_by": {"provider": "openai", "model": "model-a", "prompt_version": "2.1", "rubric_version": "pm-rubric-2.0", "scored_at": "2026-07-14T00:02:00Z"},
           "skill_diagnosis": [
@@ -140,7 +142,8 @@
       },
       {
         "label": "model_b",
-        "expected_pass": true,
+        "expected_pass": false,
+        "expected_issues": ["follow_up_evidence"],
         "review": {
           "scored_by": {"provider": "gemini", "model": "model-b", "prompt_version": "2.1", "rubric_version": "pm-rubric-2.0", "scored_at": "2026-07-14T00:02:01Z"},
           "skill_diagnosis": [
@@ -168,7 +171,8 @@
     "id": "contradictory_experiment_followup",
     "transcript": "我说报名率从 8% 到 10%，后来追问发现没有对照组，只是上线前后对比；面试官问能不能证明是提醒带来的，我承认无法归因，准备补埋点。",
     "gold": {
-      "annotation_version": "pm-gold-2026-07-14",
+      "annotation_version": "pm-gold-question-source-v2",
+      "annotation_note": "保留历史模型原始输出。两份输出都改写了面试原问，现有速记无法定位本题对应说话人的引文。",
       "score_ranges": {
         "metrics_experiment": [1, 3],
         "structured_communication": [2, 4]
@@ -186,7 +190,8 @@
     "outputs": [
       {
         "label": "model_a",
-        "expected_pass": true,
+        "expected_pass": false,
+        "expected_issues": ["follow_up_evidence"],
         "review": {
           "scored_by": {"provider": "openai", "model": "model-a", "prompt_version": "2.1", "rubric_version": "pm-rubric-2.0", "scored_at": "2026-07-14T00:03:00Z"},
           "review_quality": {"confidence": "medium"},
@@ -205,7 +210,8 @@
       },
       {
         "label": "model_b",
-        "expected_pass": true,
+        "expected_pass": false,
+        "expected_issues": ["follow_up_evidence"],
         "review": {
           "scored_by": {"provider": "gemini", "model": "model-b", "prompt_version": "2.1", "rubric_version": "pm-rubric-2.0", "scored_at": "2026-07-14T00:03:01Z"},
           "review_quality": {"confidence": "medium"},
@@ -297,6 +303,33 @@
           "gaps": [],
           "action_plan": []
         }
+      }
+    ]
+  },
+  {
+    "id": "question_and_speaker_binding",
+    "transcript": "面试官：你如何衡量留存？\n候选人：我使用次周回访率。\n面试官：如何排除渠道影响？\n候选人：我按渠道分组比较。",
+    "gold": {
+      "annotation_version": "pm-gold-question-source-v2",
+      "min_verified_question_evidence": 1
+    },
+    "outputs": [
+      {
+        "label": "same_question_candidate_quote",
+        "expected_pass": true,
+        "review": {"questions": [{"question": "如何排除渠道影响？", "evidence": "我按渠道分组比较。"}]}
+      },
+      {
+        "label": "other_question_candidate_quote",
+        "expected_pass": false,
+        "expected_issues": ["follow_up_evidence"],
+        "review": {"questions": [{"question": "如何排除渠道影响？", "evidence": "我使用次周回访率。"}]}
+      },
+      {
+        "label": "same_question_interviewer_quote",
+        "expected_pass": false,
+        "expected_issues": ["follow_up_evidence"],
+        "review": {"questions": [{"question": "如何排除渠道影响？", "evidence": "如何排除渠道影响？"}]}
       }
     ]
   }

@@ -5,28 +5,37 @@ database. Writes are atomic (temp file + os.replace) and guarded by a lock.
 """
 
 import copy
-import hashlib
 import json
 import os
 import threading
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from .demo_interview import is_builtin_demo, preferred_demo
+from .review_identity import identify_review, action_signature
+from .question_evidence import candidate_quote, question_exchanges, question_text
 from .local_store import read_json_value
 from .pm_skills import normalise_jd_profile
 from .research_grounding import calculate_relevance
 
 
-def _action_text_signature(action: Dict[str, Any]) -> str:
-    """Fallback identity for reviews created before source IDs were emitted."""
-    material = "|".join([
-        str(action.get("action", "")).strip(),
-        str(action.get("priority", "中")).strip(),
-        str(action.get("next_validation", "")).strip(),
-        "|".join(str(value).strip() for value in (action.get("success_criteria") or []) if str(value).strip()),
-    ])
-    return "action-text-" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:20]
+def _unique_matches(old, new, keys):
+    """Match both directions uniquely before transferring user-entered history."""
+    matches = {}
+    used = set()
+    for key in keys:
+        old_keys = [key(item) for item in old]
+        new_keys = [key(item) for item in new]
+        old_counts, new_counts = Counter(old_keys), Counter(new_keys)
+        indices = {value: i for i, value in enumerate(old_keys) if value and old_counts[value] == 1}
+        for i, value in enumerate(new_keys):
+            j = indices.get(value)
+            if i not in matches and j is not None and j not in used and new_counts[value] == 1:
+                matches[i] = old[j]
+                used.add(j)
+    return matches, [item for j, item in enumerate(old) if j not in used]
 
 
 class InterviewStore:
@@ -38,7 +47,13 @@ class InterviewStore:
     def list(self) -> List[Dict[str, Any]]:
         with self._lock:
             records = self._read_all()
-        return [self._summary(record) for record in sorted(records, key=lambda item: item["updated_at"], reverse=True)]
+        chosen = preferred_demo(records)
+        summaries = []
+        for record in sorted(records, key=lambda item: item["updated_at"], reverse=True):
+            summary = self._summary(record)
+            summary["demo_duplicate"] = chosen is not None and record is not chosen and is_builtin_demo(record)
+            summaries.append(summary)
+        return summaries
 
     def get(self, interview_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -52,11 +67,30 @@ class InterviewStore:
         with self._lock:
             return copy.deepcopy(self._read_all())
 
-    def create(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _new_record(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         now = self._now()
         record = self._normalise(payload)
         record["jd_profile"] = normalise_jd_profile(record.get("job_description", ""), record.get("jd_analysis"), record.get("role", ""), record.get("jd_profile"))
         record.update({"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, "review": None})
+        return record
+
+    def load_demo(self, sample):
+        with self._lock:
+            records = self._read_all()
+            existing = preferred_demo(records)
+            if existing is not None:
+                return existing, False
+            record = self._new_record(sample)
+            record["review"] = copy.deepcopy(sample["review"])
+            identify_review(record["review"])
+            for action in record["review"].get("action_plan", []):
+                self._bind_action_source(action, record)
+            records.append(record)
+            self._write_all(records)
+            return record, True
+
+    def create(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        record = self._new_record(payload)
         with self._lock:
             records = self._read_all()
             records.append(record)
@@ -74,88 +108,79 @@ class InterviewStore:
                 merged["jd_profile"] = normalise_jd_profile(merged.get("job_description", ""), merged.get("jd_analysis"), merged.get("role", ""), merged.get("jd_profile"))
                 merged["updated_at"] = self._now()
                 records[index] = merged
+                if merged.get("transcript") != record.get("transcript"):
+                    merged.pop("transcript_cleared", None)
+                    merged.pop("transcript_cleared_at", None)
+                    if isinstance(merged.get("review"), dict):
+                        merged["review_stale"] = True
+                        self._refresh_question_evidence(merged)
+                        self._apply_validations(records)
                 self._write_all(records)
                 return copy.deepcopy(merged)
         return None
 
-    def save_review(self, interview_id: str, review: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def save_review(self, interview_id: str, review: Dict[str, Any], expected_transcript: Optional[str] = None) -> Optional[Dict[str, Any]]:
         with self._lock:
             records = self._read_all()
             for index, record in enumerate(records):
                 if record["id"] != interview_id:
                     continue
+                if expected_transcript is not None and record.get("transcript", "") != expected_transcript:
+                    raise ValueError("生成期间转写已变更，请根据已保存的新转写重新复盘。")
                 stored_review = copy.deepcopy(review) if isinstance(review, dict) else {}
                 previous_review = record.get("review") if isinstance(record.get("review"), dict) else {}
-                previous_actions = previous_review.get("action_plan") if isinstance(previous_review.get("action_plan"), list) else []
-                previous_by_key = {}
-                previous_by_signature = {}
-                previous_by_sources = {}
-                for previous in previous_actions:
-                    if not isinstance(previous, dict):
-                        continue
-                    action_key = str(previous.get("action_key", "")).strip()
-                    if not action_key:
-                        action_key = _action_text_signature(previous)
-                    previous_by_key.setdefault(action_key, []).append(previous)
-                    previous_by_signature.setdefault(_action_text_signature(previous), []).append(previous)
-                    source_key = self._action_source_key(previous)
-                    if source_key:
-                        previous_by_sources.setdefault(source_key, []).append(previous)
-                actions = stored_review.get("action_plan") if isinstance(stored_review.get("action_plan"), list) else []
-                used_previous = set()
+                identify_review(stored_review)
+                archive = list(previous_review.get("unmatched_practice") or [])
+                questions = stored_review.get("questions") or []
+                old_questions = [q for q in previous_review.get("questions") or [] if isinstance(q, dict)]
+                # Indistinguishable duplicate question titles cannot be rematched
+                # by their display order after regeneration.
+                matches, unmatched = _unique_matches(old_questions, questions, [lambda q: question_text(q.get("question"))])
+                for i, question in enumerate(questions):
+                    previous = matches.get(i)
+                    question.pop("attempts", None)
+                    if previous:
+                        question["question_id"] = previous["question_id"]
+                        if previous.get("next_practice") == question.get("next_practice"):
+                            question["advice_id"] = previous["advice_id"]
+                        question["attempts"] = copy.deepcopy(previous.get("attempts") or [])
+                archive.extend(item for item in unmatched if item.get("attempts"))
 
-                def take(candidates):
-                    for candidate in candidates or []:
-                        marker = id(candidate)
-                        if marker not in used_previous:
-                            used_previous.add(marker)
-                            return candidate
-                    return None
-
-                for action in actions:
-                    if not isinstance(action, dict):
-                        continue
-                    action_key = str(action.get("action_key", "")).strip()
-                    if not action_key:
-                        action_key = _action_text_signature(action)
-                    action.setdefault("action_key", action_key)
-                    action.setdefault("id", action_key)
-                    source_key = self._action_source_key(action)
-                    previous = take(previous_by_key.get(action_key))
-                    if previous is None and source_key:
-                        previous = take(previous_by_sources.get(source_key))
-                    if previous is None:
-                        previous = take(previous_by_signature.get(_action_text_signature(action)))
-                    if previous is None and source_key:
-                        gap_key = source_key.split("|skills=", 1)[0]
-                        gap_matches = [
-                            item for key, values in previous_by_sources.items()
-                            if key.startswith(gap_key + "|skills=")
-                            for item in values
-                        ]
-                        if len(gap_matches) == 1:
-                            previous = take(gap_matches)
-                    # validation is owned by the store and can never be copied
-                    # from a newly submitted model response.
+                actions = stored_review.get("action_plan") or []
+                old_actions = [a for a in previous_review.get("action_plan") or [] if isinstance(a, dict)]
+                matches, unmatched = _unique_matches(old_actions, actions, [
+                    action_signature,
+                    lambda a: a.get("action"),
+                    lambda a: self._action_source_key(a) if a.get("source_gap_ids") else "",
+                    lambda a: tuple(sorted(a.get("source_gap_ids") or [])),
+                ])
+                for i, action in enumerate(actions):
+                    previous = matches.get(i)
                     action.pop("validation", None)
                     if previous is not None:
-                        # The new review owns diagnosis text; the store owns
-                        # the training lifecycle and preserves it on reruns.
                         for field in ("id", "done", "completed_at", "acceptance_status", "acceptance_note", "attempts", "training_progress", "validation"):
                             if field in previous:
                                 action[field] = copy.deepcopy(previous[field])
-                    action.setdefault("source_interview_id", interview_id)
-                    action.setdefault("source_interview_date", str(record.get("date", ""))[:20])
-                    action.setdefault("source_company", str(record.get("company", ""))[:120])
-                    action.setdefault("source_round_name", str(record.get("round_name", ""))[:80])
-                    action.setdefault("source_role", str(record.get("role", ""))[:120])
-                    action.setdefault("action_key", action_key)
+                    self._bind_action_source(action, record)
+                archive.extend(item for item in unmatched if item.get("attempts") or item.get("done") or item.get("acceptance_note"))
+                identify_review(stored_review)
+                if archive:
+                    stored_review["unmatched_practice"] = archive
                 record["review"] = stored_review
+                record.pop("review_stale", None)
                 record["updated_at"] = self._now()
                 records[index] = record
                 self._write_all(records)
                 return copy.deepcopy(record)
         return None
+
+    @staticmethod
+    def _bind_action_source(action, record):
+        action.setdefault("source_interview_id", record["id"])
+        action.setdefault("source_interview_date", str(record.get("date", ""))[:20])
+        action.setdefault("source_company", str(record.get("company", ""))[:120])
+        action.setdefault("source_round_name", str(record.get("round_name", ""))[:80])
+        action.setdefault("source_role", str(record.get("role", ""))[:120])
 
     @staticmethod
     def _action_source_key(action: Dict[str, Any]) -> str:
@@ -167,18 +192,26 @@ class InterviewStore:
 
     def reconcile_validations(self, records: List[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """Persist deterministic validation projections after review writes."""
-        from .growth_memory import compute_validations
-
         with self._lock:
             all_records = copy.deepcopy(records) if isinstance(records, list) else self._read_all()
-            validations = compute_validations(all_records)
-            for record in all_records:
-                review = record.get("review") if isinstance(record.get("review"), dict) else {}
-                for action in review.get("action_plan") if isinstance(review.get("action_plan"), list) else []:
-                    key = (str(record.get("id", "")), str(action.get("id", "")))
-                    action["validation"] = copy.deepcopy(validations.get(key, self._pending_validation("尚无可计算的训练来源")))
+            self._apply_validations(all_records)
             self._write_all(all_records)
             return copy.deepcopy(all_records)
+
+    def _apply_validations(self, records):
+        from .growth_memory import compute_validations
+
+        validations = compute_validations(records)
+        for record in records:
+            if record.get("review_stale"):
+                continue
+            review = record.get("review") if isinstance(record.get("review"), dict) else {}
+            actions = review.get("action_plan")
+            for action in actions if isinstance(actions, list) else []:
+                if not isinstance(action, dict):
+                    continue
+                key = (str(record.get("id", "")), str(action.get("id", "")))
+                action["validation"] = copy.deepcopy(validations.get(key, self._pending_validation("尚无可计算的训练来源")))
 
     @staticmethod
     def _pending_validation(reason: str) -> Dict[str, Any]:
@@ -267,6 +300,28 @@ class InterviewStore:
                 return copy.deepcopy(record)
         return None
 
+    def add_question_attempt(self, interview_id, question_id, advice_id, response):
+        response = str(response or "").strip()
+        if not response or len(response) > 4000:
+            raise ValueError("请填写 1 到 4000 字的试答。")
+        with self._lock:
+            records = self._read_all()
+            for record in records:
+                if record.get("id") != interview_id:
+                    continue
+                for question in (record.get("review") or {}).get("questions") or []:
+                    if question.get("question_id") != question_id or question.get("advice_id") != advice_id:
+                        continue
+                    question.setdefault("attempts", []).append({
+                        "id": uuid.uuid4().hex[:10], "response": response, "created_at": self._now(),
+                        "question_id": question_id, "advice_id": advice_id,
+                        "advice": question.get("next_practice", ""),
+                    })
+                    record["updated_at"] = self._now()
+                    self._write_all(records)
+                    return copy.deepcopy(record)
+        return None
+
     def add_action_attempt(
         self,
         interview_id: str,
@@ -342,17 +397,48 @@ class InterviewStore:
                 return None
         return None
 
+    @staticmethod
+    def _refresh_question_evidence(record):
+        review = record["review"]
+        questions = [q for q in review.get("questions") or [] if isinstance(q, dict)]
+        exchanges = question_exchanges(record.get("transcript"), questions)
+        for question, exchange in zip(questions, exchanges):
+            if question.get("evidence_quality") == "verified":
+                source = candidate_quote(question.get("evidence"), exchange)
+                question["evidence_source"] = source
+                if not source:
+                    question["evidence_quality"] = "unverified"
+
     def _read_all(self) -> List[Dict[str, Any]]:
         records = read_json_value(self.path, [], list, "面试")
         for record in records:
             if not isinstance(record, dict):
                 continue
+            review = record.get("review")
+            if isinstance(review, dict):
+                # The old UI submitted just one shared ID for these rows. Retain
+                # the record exactly as written; a matching title on a later
+                # rerun cannot reveal which row the user actually clicked.
+                for field, id_field in (("action_plan", "id"), ("questions", "question_id")):
+                    items = [item for item in review.get(field) or [] if isinstance(item, dict)]
+                    ids = Counter(item.get(id_field) for item in items)
+                    for item in items:
+                        key = item.get(id_field)
+                        if key and ids[key] > 1 and item.get("attempts"):
+                            review.setdefault("unmatched_practice", []).append(copy.deepcopy(item))
+                            item["attempts"] = []
+                            for status in ("training_progress", "done", "completed_at", "acceptance_status", "acceptance_note"):
+                                item.pop(status, None)
+                identify_review(review)
+                self._refresh_question_evidence(record)
             record["jd_profile"] = normalise_jd_profile(
                 record.get("job_description", ""),
                 record.get("jd_analysis"),
                 record.get("role", ""),
                 record.get("jd_profile"),
             )
+        # Rebuild derived labels on read so restored archives and deletions use current evidence.
+        self._apply_validations(records)
         return records
 
     def _write_all(self, records: List[Dict[str, Any]]) -> None:
@@ -484,6 +570,7 @@ class InterviewStore:
             "status": record.get("status", "待复盘"),
             "outcome": record.get("outcome", ""),
             "has_review": bool(record.get("review")),
+            "review_stale": bool(record.get("review_stale")),
             "action_count": len(actions),
             "open_actions": len([action for action in actions if not action.get("done")]),
             "resume_name": record.get("resume_name", ""),
