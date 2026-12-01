@@ -100,7 +100,8 @@ textarea { font-weight:450; }
 .primary-action { padding-left:10px; border-left:3px solid var(--teal); background:#f5fbfa; }
 .validation-badge { display:inline-block; width:max-content; border-radius:4px; padding:3px 6px; font-size:10px; font-weight:800; }
 .validation-supported { background:#e6f4ea; color:#1b7f43; }
-.validation-partially { background:var(--amber-soft); color:var(--amber); }
+.validation-recurring { background:var(--amber-soft); color:var(--amber); }
+.validation-inconclusive { background:#edf0f3; color:#4a5360; }
 .validation-pending { background:#eef4f8; color:#42515a; }
 .validation-summary { grid-column:1/-1; display:grid; gap:7px; margin-top:10px; padding-top:10px; border-top:1px solid var(--soft); }
 .validation-summary>div { display:flex; flex-wrap:wrap; gap:6px; }
@@ -115,3 +116,5 @@ textarea { font-weight:450; }
 .jd-coverage-item span { color:var(--muted); font-size:11px; font-weight:750; }
 .jd-coverage-item p,.jd-coverage-item small { display:block; margin:5px 0 0; color:#435159; font-size:11px; }
 .jd-coverage-item small { color:var(--blue); }
+
+.review-empty[hidden] { display: none; }

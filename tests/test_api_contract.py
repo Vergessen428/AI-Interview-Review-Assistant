@@ -9,7 +9,7 @@ import threading
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -63,6 +63,8 @@ class ApiContractTests(unittest.TestCase):
             "status": "candidate",
         })
         self.patches = [
+            patch.object(web_app, "_request_buckets", {}),
+            patch.object(web_app, "_request_buckets", {}),
             patch.object(web_app, "STORE", self.interviews),
             patch.object(web_app, "RESUME_STORE", self.resumes),
             patch.object(web_app, "RESEARCH_STORE", self.research),
@@ -109,6 +111,74 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(len(handler.responses), 1, path)
         return handler.responses[0]
 
+    def _review_gaps(self, evidence, link=None, transcript=None, label="归因"):
+        """Use the same save/review handlers as the workbench; only the model is stubbed."""
+        if transcript is None:
+            transcript = "\n".join("候选人：" + quote for quote in evidence)
+        status, body = self.request("POST", "/api/interviews", {
+            "company": "合成案例", "role": "产品经理", "transcript": transcript,
+        })
+        self.assertEqual(status, 201)
+        interview_id = body["interview"]["id"]
+        gaps = [{"title": label, "canonical_gap_id": "metrics_experiment__attribution", "evidence": q} for q in evidence]
+        if link:
+            gaps[-1]["same_issue_as"] = link
+        model = SimpleNamespace(complete=lambda prompt: json.dumps({"gaps": gaps}, ensure_ascii=False))
+        with patch.object(web_app, "build_model", return_value=model):
+            status, body = self.request("POST", "/api/interviews/%s/review" % interview_id, {})
+        self.assertEqual(status, 200, body)
+        return interview_id
+
+    def _memory_gap(self):
+        status, body = self.request("GET", "/api/growth-memory")
+        self.assertEqual(status, 200)
+        return body["memory"]["recurring_gaps"][0]
+
+    def test_gap_count_keeps_two_quotes_in_one_interview(self):
+        quotes = ["我对比上线前后的点击率。", "我看活动整体报名人数增长了。"]
+        iid = self._review_gaps(quotes)
+        gap = self._memory_gap()
+        self.assertEqual((gap["status"], gap["interview_count"], gap["occurrences"]), ("single", 1, 2))
+        self.assertEqual([(s["interview_id"], s["evidence"]) for s in gap["sources"]], [(iid, q) for q in quotes])
+
+    def test_gap_confirms_same_reason_across_distinct_answers(self):
+        before = "上线前点击率低，上线后高了，因此改版有效。"
+        after = "次留从百分之十三涨到了十五，我认为就是这个策略的效果。"
+        first = self._review_gaps([before])
+        reason = "两次都把上线前后的指标差直接归因为策略，缺少对照。"
+        second = self._review_gaps([after], {"interview_id": first, "evidence": before, "reason": reason})
+        gap = self._memory_gap()
+        self.assertEqual((gap["status"], gap["interview_count"], gap["verified_occurrences"]), ("recurring", 2, 2))
+        self.assertEqual(gap["repeat_reason"], reason)
+        self.assertEqual([(s["interview_id"], s["evidence"]) for s in gap["repeated_sources"]], [(first, before), (second, after)])
+
+    def test_shared_tag_with_different_reasons_is_only_a_comparison(self):
+        self._review_gaps(["只比较上线前后的留存差。"])
+        self._review_gaps(["我用当月活跃人数做了日转化率的分母。"])
+        gap = self._memory_gap()
+        self.assertEqual((gap["status"], gap["interview_count"], gap["verified_occurrences"]), ("compare", 2, 2))
+        self.assertFalse(gap["comparisons"])
+
+    def test_unverifiable_and_interviewer_quotes_cannot_confirm_a_pattern(self):
+        before = "你是否考虑过设置对照组？"
+        first = self._review_gaps([before], transcript="面试官：" + before)
+        self._review_gaps(["这句话没有出现在原文里。"], {"interview_id": first, "evidence": before, "reason": "缺少对照。"}, transcript="候选人：我做了对照实验。")
+        gap = self._memory_gap()
+        self.assertEqual((gap["status"], gap["interview_count"], gap["verified_occurrences"]), ("insufficient_evidence", 2, 0))
+        self.assertFalse(gap["comparisons"])
+        self.assertFalse(any(s["evidence"] for s in gap["sources"]))
+
+    def test_repeated_annotation_counts_one_occurrence_and_ambiguous_turns_stay_unverified(self):
+        quote = "我只比较了两周的日活变化。"
+        unknown = "不确定说话人是谁。"
+        repeated = "我还看了周留存。"
+        transcript = "\n".join(["候选人：" + quote, unknown, "候选人：" + repeated, "面试官：然后呢？", "候选人：" + repeated])
+        self._review_gaps([quote, quote, unknown, repeated], transcript=transcript)
+        gap = self._memory_gap()
+        self.assertEqual((gap["interview_count"], gap["occurrences"], gap["verified_occurrences"]), (1, 3, 1))
+        self.assertEqual([s["evidence"] for s in gap["sources"]], [quote, "", ""])
+        self.assertEqual([s["unverified_excerpt"] for s in gap["sources"][1:]], [unknown, repeated])
+
     def test_read_contracts_expose_structured_memory_and_retention(self):
         for path, required in (
             ("/api/interviews", {"ok", "interviews"}),
@@ -136,6 +206,116 @@ class ApiContractTests(unittest.TestCase):
         self.assertIn("review", body["interview"])
         self.assertEqual(body["interview"]["review"]["schema_version"], "2.2")
         self.assertEqual(body["interview"]["review"]["score_summary"]["coach_score"], 60)
+
+    def test_archived_training_labels_rebuilt_on_interview_memory_and_report_routes(self):
+        tag = "metrics_experiment__attribution"
+        quotes = ["我只看了报名总量。", "我直接用全站访问量。"]
+        records = []
+        for index, quote in enumerate(quotes, start=1):
+            record = self.interviews.create({
+                "date": f"2026-05-0{index}", "company": "合成公司", "role": "产品经理",
+                "transcript": "面试官：怎么排除活动影响？\n候选人：" + quote,
+            })
+            record["review"] = {
+                "skill_diagnosis": [{"skill_id": "metrics_experiment", "evidence": quote, "exact_score": 5-index}],
+                "gaps": [{"canonical_gap_id": tag, "title": "归因", "evidence": quote}],
+            }
+            records.append(record)
+        source, target = records
+        action = "首答中说明如何排除活动影响"
+        source["review"]["action_plan"] = [{
+            "id": "a1", "action": action, "source_skill_ids": ["metrics_experiment"], "source_gap_ids": [tag],
+            "validation": {"status": "partially"},
+        }]
+        target["review"]["gaps"][0]["same_issue_as"] = {
+            "interview_id": source["id"], "evidence": quotes[0], "reason": "两次都没有核对活动期的对照组。",
+        }
+        self.interviews.replace_all(records)
+        status, data = self.request("GET", "/api/interviews/" + source["id"])
+        self.assertEqual(status, 200)
+        single = data["interview"]["review"]["action_plan"][0]["validation"]
+        self.assertEqual((single["status"], single["interview_id"]), ("recurring", target["id"]))
+        self.assertEqual((single["source_evidence"], single["evidence"]), tuple(quotes))
+        status, data = self.request("GET", "/api/growth-memory")
+        self.assertEqual(status, 200)
+        memory_row = data["memory"]["recent_validations"][0]
+        self.assertEqual((memory_row["status"], memory_row["action"]), ("recurring", action))
+        with patch.object(web_app, "build_model", return_value=SimpleNamespace(complete=lambda _: "{}")):
+            status, data = self.request("POST", "/api/growth-report", {})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["report"]["recent_validations"][0], memory_row)
+        self.assertEqual(data["report"]["validation_summary"]["recurring"], 1)
+        target["review"]["gaps"][0]["same_issue_as"]["evidence"] = "另一场的引文。"
+        self.interviews.replace_all(records)
+        status, data = self.request("GET", "/api/interviews/" + source["id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(data["interview"]["review"]["action_plan"][0]["validation"]["status"], "inconclusive")
+
+    def test_growth_report_route_reaches_provider_and_classifies_errors(self):
+        for _ in range(2):
+            self.assertEqual(self.request("POST", "/api/interviews/demo", {})[0], 201)
+        path = "/api/growth-report"
+        model = Mock()
+        model.complete.return_value = '{"summary":"两场面试的合成报告"}'
+        with patch.object(web_app, "build_model", return_value=model):
+            status, result = self.request("POST", path, {})
+            self.assertEqual(status, 200)
+            self.assertEqual(result["memory"]["reviewed_interviews"], 2)
+            model.complete.assert_called_once()
+            model.complete.return_value = "invalid json"
+            status, result = self.request("POST", path, {})
+            self.assertEqual((status, result["code"]), (502, "model_service_error"))
+            model.complete.side_effect = TimeoutError()
+            status, result = self.request("POST", path, {})
+            self.assertEqual((status, result["code"]), (502, "model_service_error"))
+            with patch.object(web_app, "build_candidate_memory", side_effect=RuntimeError()):
+                status, result = self.request("POST", path, {})
+                self.assertEqual((status, result["code"]), (500, "internal_error"))
+        with patch.dict(os.environ, {}, clear=True):
+            status, result = self.request("POST", path, {})
+            self.assertEqual((status, result["code"]), (503, "model_not_configured"))
+
+    def test_growth_report_prioritises_actions_across_the_full_backlog(self):
+        latest_id = None
+        for i in range(1, 6):
+            quote = "我用报名人数除以访问量。"
+            status, data = self.request("POST", "/api/interviews", {
+                "company": "合成公司", "role": "产品经理", "round_name": "第%d场" % i,
+                "date": "2026-05-0%d" % i, "transcript": "面试官：如何定义转化率？\n候选人：" + quote,
+            })
+            self.assertEqual(status, 201)
+            latest_id = data["interview"]["id"]
+            actions = [
+                {"action": "第%d场 · 复述问题" % i, "priority": "低"},
+                {"action": "第%d场 · 对齐指标分母" % i, "priority": "高" if i == 5 else "低",
+                 "success_criteria": ["分子分母均为去重用户数"]},
+            ]
+            with patch.object(web_app, "build_model", return_value=SimpleNamespace(complete=lambda _: json.dumps({"action_plan": actions}))):
+                self.assertEqual(self.request("POST", f"/api/interviews/{latest_id}/review", {})[0], 200)
+        status, data = self.request("GET", "/api/growth-memory")
+        self.assertEqual((status, data["memory"]["open_action_count"]), (200, 10))
+        with patch.object(web_app, "build_model", return_value=SimpleNamespace(complete=lambda _: "{}")):
+            status, data = self.request("POST", "/api/growth-report", {})
+        self.assertEqual(status, 200, data)
+        top, *alternatives = data["report"]["priority_training"]
+        self.assertEqual(len(alternatives), 3)
+        self.assertEqual(top["action"], "第5场 · 对齐指标分母")
+        self.assertEqual(top["source_interview_id"], latest_id)
+        self.assertIn("第5场", top["source"])
+        self.assertEqual(top["success_criterion"], "分子分母均为去重用户数")
+
+    def test_growth_report_discards_result_if_sources_change_during_generation(self):
+        for _ in range(2):
+            self.assertEqual(self.request("POST", "/api/interviews/demo", {})[0], 201)
+
+        def complete(_prompt):
+            self.overrides.upsert("metrics_experiment__attribution", "归因练习", True)
+            return '{"summary":"过期报告"}'
+
+        with patch.object(web_app, "build_model", return_value=SimpleNamespace(complete=complete)):
+            status, body = self.request("POST", "/api/growth-report", {})
+        self.assertEqual((status, body["code"]), (409, "report_sources_changed"))
+        self.assertNotIn("report", body)
 
     def test_status_and_retention_contracts_require_their_gates(self):
         status, body = self.request("POST", "/api/research/%s/status" % self.source["id"], {"status": "auto_approved"})
