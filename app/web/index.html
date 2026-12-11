@@ -5,15 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>秋招助手 · 面试工作台</title>
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/home.css" />
 </head>
 <body>
-  <section class="login-gate" id="login-gate" hidden><form id="login-form" class="login-panel"><span class="brand-mark">Q</span><p class="eyebrow">PRIVATE WORKSPACE</p><h1>秋招助手</h1><p>输入部署时设置的访问口令后继续。</p><label><span>访问口令</span><input id="access-token" type="password" autocomplete="current-password" required /></label><button class="primary-button" type="submit" id="login-button">进入工作台</button><p class="login-error" id="login-error" hidden></p></form></section>
+  <section class="login-gate" id="login-gate" hidden><form id="login-form" class="login-panel"><span class="brand-mark">Q</span><h1>秋招助手</h1><p>输入部署时设置的访问口令后继续。</p><label><span>访问口令</span><input id="access-token" type="password" autocomplete="current-password" required /></label><button class="primary-button" type="submit" id="login-button">进入工作台</button><p class="login-error" id="login-error" hidden></p></form></section>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand">
+      <a href="#review" id="brand-home" class="brand" aria-label="秋招助手 · 返回工作台首页">
         <span class="brand-mark" aria-hidden="true">Q</span>
         <div><p class="eyebrow">AUTUMN PM COACH</p><h1>秋招助手</h1></div>
-      </div>
+      </a>
       <nav class="main-nav" aria-label="主导航">
         <button class="nav-button active" type="button" data-view="review-view" aria-controls="review-view" aria-current="page">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 10.5a7.5 7.5 0 0 1-7.5 7.5H8l-4.5 3v-9.5a8.5 8.5 0 0 1 17-1Z"/><path d="M8 9h7m-7 4h4"/></svg>
@@ -21,7 +22,7 @@
         </button>
         <button class="nav-button" type="button" data-view="research-view" aria-controls="research-view">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5.5c3-1 6-.6 9 1.4 3-2 6-2.4 9-1.4v13c-3-1-6-.6-9 1.4-3-2-6-2.4-9-1.4zM12 7v13"/></svg>
-          面经资料库 <span id="research-nav-count">0</span>
+          面经资料库 <span id="research-nav-count" hidden>0</span>
         </button>
         <button class="nav-button" type="button" data-view="growth-view" aria-controls="growth-view">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v15h16M7 14l4-4 3 2 6-7m-5 0h5v5"/></svg>
@@ -33,65 +34,227 @@
         </button>
       </nav>
       <div class="sidebar-actions">
-        <button class="primary-button" id="new-interview" type="button"><span aria-hidden="true">+</span>新建面试复盘</button>
-        <button class="secondary-button" id="load-demo" type="button">载入演示档案</button>
+        <button id="new-interview" type="button"><span aria-hidden="true">＋</span><span class="intake-label">录入新面试</span></button>
       </div>
-      <div class="sidebar-heading"><h2>面试档案</h2><span id="interview-total">0</span></div>
-      <label id="archive-filter-wrap" hidden>
-        <span id="archive-filter-label">筛选公司</span>
-        <select id="archive-filter"><option value="">全部公司</option></select>
-      </label>
-      <nav class="interview-list" id="interview-list" aria-label="面试档案"></nav>
+      <details class="archive-drawer">
+        <summary class="archive-toggle"><span>面试档案</span><span id="interview-total"></span></summary>
+        <div class="archive-contents">
+          <div class="archive-tools">
+            <button id="new-application" type="button">新增岗位</button>
+            <button id="load-demo" type="button">载入演示档案</button>
+          </div>
+          <label id="archive-filter-wrap" hidden>
+            <span id="archive-filter-label">筛选公司</span>
+            <select id="archive-filter"><option value="">全部公司</option></select>
+          </label>
+          <nav class="interview-list" id="interview-list" aria-label="面试档案"></nav>
+        </div>
+      </details>
       <div class="local-note"><span class="local-dot"></span><p>资料默认保存在本机。转写、复盘和搜索仅在你主动发起时调用 Gemini。</p></div>
     </aside>
 
     <main class="main-content">
-      <header class="topbar"><div><p class="eyebrow" id="top-eyebrow">INTERVIEW REVIEW WORKSPACE · V3</p><h2 id="page-title">新建一场面试复盘</h2></div><div class="topbar-actions"><div class="task-status" id="task-status" hidden role="status" aria-live="polite"><span class="task-status-dot"></span><span id="task-status-label">无后台任务</span><button class="text-button" id="cancel-task" type="button">取消任务</button></div><div class="model-status"><span class="status-dot"></span><span id="model-status">正在检查 Gemini</span></div></div></header>
+      <header class="topbar"><div class="page-heading">
+        <button id="workspace-back" type="button" hidden>返回工作台</button>
+        <p class="eyebrow" id="top-eyebrow">秋招工作台</p><h2 id="page-title" tabindex="-1">面试工作台</h2><p id="round-byline" hidden></p></div><div class="topbar-actions"><div class="task-status" id="task-status" hidden role="status" aria-live="polite"><span class="task-status-dot"></span><span id="task-status-label">无后台任务</span><button class="text-button" id="cancel-task" type="button">取消任务</button></div><div class="model-status"><span class="status-dot"></span><span id="model-status">正在检查 Gemini</span></div>
+        <button type="button" id="home-new-interview" class="primary-button" hidden><span aria-hidden="true">＋</span><span class="intake-label">录入新面试</span></button>
+      </div></header>
 
-      <section class="view active" id="review-view">
-        <section class="metrics"><div class="metric"><span>面试档案</span><strong id="metric-total">0</strong></div><div class="metric"><span>待完成行动</span><strong id="metric-actions">0</strong></div><div class="metric"><span>已生成复盘</span><strong id="metric-reviews">0</strong></div><div class="metric"><span>可引用资料</span><strong id="metric-research">0</strong></div></section>
+      <section class="view active" id="review-view" data-home="true">
+        <div id="workspace-home">
+          <div class="home-board">
+            <div class="home-focus">
+              <section class="home-feature" aria-labelledby="home-headline">
+                <div class="home-feature-copy">
+                  <p id="home-kicker"></p>
+                  <h3 id="home-headline">录入第一场面试</h3>
+                  <p id="home-context"></p>
+                  <div class="home-buttons"><button type="button" id="home-continue">录入面试</button><button type="button" id="home-secondary" hidden></button><button type="button" id="home-pick-question" hidden>选一道题回看</button></div>
+                </div>
+              </section>
+              <details id="home-revisit" hidden>
+                <summary id="home-revisit-title">原答与练习记录</summary>
+                <div class="revisit-body">
+                  <div id="revisit-evidence"></div>
+                  <p id="revisit-saved-note" hidden></p>
+                  <div class="revisit-actions"><button type="button" id="revisit-open" class="secondary-button compact-button">打开原题和试答</button><button type="button" id="revisit-edit-note" class="text-button">写回看笔记</button><button type="button" id="revisit-unpin" class="text-button">移出首页</button></div>
+                  <form id="revisit-note-form" hidden>
+                    <label>我的修正或下次想看的问题<textarea id="revisit-note" maxlength="1200" rows="3"></textarea></label>
+                    <button type="submit" class="secondary-button compact-button">保存笔记</button><button type="button" id="revisit-cancel-note" class="text-button">取消</button>
+                  </form>
+                </div>
+              </details>
+            </div>
+            <section id="home-growth" aria-labelledby="home-growth-heading">
+              <header class="home-section-heading"><h3 id="home-growth-heading">跨场成长</h3><button type="button" class="home-link" id="home-open-growth" hidden>完整报告</button></header>
+              <div id="home-growth-content"></div>
+            </section>
+          </div>
+          <section id="home-recent" aria-labelledby="home-recent-heading">
+            <header class="home-section-heading"><h3 id="home-recent-heading">近期面试</h3><span id="home-count"></span></header>
+            <div id="home-rounds"></div><button type="button" id="home-expand" hidden></button>
+          </section>
+        </div>
+        <section class="metrics"><div class="metric"><span>独立面试</span><strong id="metric-total">0</strong></div><div class="metric"><span>待完成行动</span><strong id="metric-actions">0</strong></div><div class="metric"><span>有效复盘</span><strong id="metric-reviews">0</strong></div><div class="metric"><span>可引用资料</span><strong id="metric-research">0</strong></div></section>
+        <div id="review-picker" class="review-switch" role="group" aria-label="查看本场内容">
+          <button type="button" data-review-pane="report" aria-controls="review-panel" aria-pressed="false" disabled>本场复盘</button>
+          <button type="button" data-review-pane="material" aria-controls="interview-form" aria-pressed="true">面试材料</button>
+          <span class="review-state" id="review-state">等待资料</span>
+        </div>
         <section class="work-grid">
           <form class="panel editor-panel" id="interview-form">
-            <div class="panel-heading"><div><p class="eyebrow">SOURCE MATERIAL</p><h3>面试档案</h3></div><span class="save-state" id="save-state">未保存</span></div>
-            <div class="field-grid"><label><span>公司</span><input name="company" maxlength="120" placeholder="例如：字节跳动" required /></label><label><span>岗位</span><input name="role" maxlength="120" placeholder="例如：产品经理实习生" required /></label><label><span>面试轮次</span><input name="round_name" maxlength="80" placeholder="例如：业务一面" /></label><label><span>日期</span><input name="date" type="date" /></label><label><span>当前状态</span><select name="status"><option>待复盘</option><option>已面试</option><option>待下一轮</option><option>已结束</option></select></label><label><span>面试结果（自报，可选）</span><select name="outcome"><option value="">暂未填写</option><option value="pending">等待结果</option><option value="passed">通过</option><option value="failed">未通过</option></select></label></div>
-            <div class="outcome-feedback" id="outcome-feedback"><div><strong>面后结果反馈</strong><span id="outcome-feedback-status">暂未填写</span></div><p id="outcome-feedback-note">面试结束后可以回来补填。它只作为你的训练反馈，不代表录用结果，也不会改变本场 PM 评分。</p></div>
-            <div class="inline-surface"><div class="grow"><p class="field-label">关联简历版本</p><select id="resume-select"><option value="">暂不关联简历</option></select><p class="subtle" id="resume-preview">选择一份简历；保存面试时会记录当时的内容快照。</p></div><button class="secondary-button compact-button" data-view="resume-view" type="button">管理简历</button></div><textarea name="resume_context" hidden></textarea>
-            <div class="jd-heading"><label class="long-field grow"><span>岗位 JD</span><textarea name="job_description" maxlength="12000" placeholder="粘贴岗位职责、任职要求和你认为重要的考察点。"></textarea></label><button class="secondary-button compact-button" type="button" id="extract-jd">解析 JD 并搜索</button></div><div class="jd-analysis" id="jd-analysis" hidden></div><div class="jd-research-handoff" id="jd-research-handoff" hidden><div><strong>已按 JD 自动发现面经线索</strong><span></span></div><button class="secondary-button compact-button" type="button" id="open-jd-research">查看资料库</button></div>
-            <div class="note-questions-bar note-questions-primary"><div class="grow"><p class="field-label">面后速记问卷 · 推荐</p><p class="subtle">用 JD × 简历预判这场最可能被问的点，趁记忆新鲜 3 分钟答完，一键并入下方转写。</p></div><button class="primary-button compact-button" type="button" id="note-questions">生成速记问卷</button></div>
-            <div class="note-questions" id="note-questions-panel" hidden></div>
-            <div class="transcript-header"><label class="long-field transcript-label"><span>面试转写或手写记录（可直接补充复盘）</span><textarea name="transcript" maxlength="32000" placeholder="记录面试官问题、你的回答、当时卡住的地方和面后补充复盘；也可以导入 .txt、.md、.srt。" required></textarea></label><label class="file-button import-file" for="transcript-file">导入文本<input id="transcript-file" type="file" accept=".txt,.md,.srt,text/plain,text/markdown" hidden /></label></div>
+            <div class="panel-heading"><h3>岗位与轮次</h3><div class="material-heading-actions"><button class="text-button" type="button" id="editor-download-transcript" hidden>下载已保存的转写</button><span class="save-state" id="save-state">未保存</span></div></div>
+            <div id="application-context">
+              <label for="application-picker">归属岗位申请</label>
+              <select id="application-picker"><option value="">按下方公司、岗位录入</option></select>
+              <p class="subtle" id="application-match" aria-live="polite" hidden></p>
+            </div>
+            <div class="field-grid">
+              <label><span>公司</span><input name="company" maxlength="120" placeholder="例如：字节跳动" required /></label>
+              <label><span>岗位</span><input name="role" maxlength="120" placeholder="例如：产品经理实习生" required /></label>
+              <label><span>面试轮次</span><input name="round_name" maxlength="80" placeholder="例如：业务一面" /></label>
+              <label><span>日期</span><input name="date" type="date" /></label>
+            </div>
+            <div class="transcript-header"><label class="long-field transcript-label"><span>面试转写或手写记录</span><textarea name="transcript" maxlength="32000" placeholder="记录面试官问题、你的回答、当时卡住的地方和面后补充复盘；也可以导入 .txt、.md、.srt。" required></textarea></label><label class="file-button import-file" for="transcript-file">导入文本<input id="transcript-file" type="file" accept=".txt,.md,.srt,text/plain,text/markdown" /></label></div>
+            <details id="case-materials" class="case-materials">
+              <summary>选用合成练习档案</summary>
+              <label for="case-select">选择一场面试</label>
+              <div class="case-controls">
+                <select id="case-select"><option value="">正在读取档案…</option></select>
+                <button type="button" class="secondary-button compact-button" id="case-fill" disabled>带入这场档案</button>
+                <a id="case-download" class="text-button" hidden>下载原文 TXT</a>
+                <a id="case-review-download" class="text-button" hidden>下载示例复盘</a>
+              </div>
+              <p class="subtle" id="case-hint" aria-live="polite">档案包含岗位 JD 和逐字问答。已录入的场次可以直接打开。</p>
+            </details>
+            <details class="audio-alt"><summary>面试录音转写（备选，需合规确认）</summary><div class="audio-alt-body"><p class="subtle compliance-note">录音前需取得对方同意；部分公司或地区禁止面试录音。如不确定，可使用下方速记问卷。原始音频处理后会从本机临时目录删除，支持 MP3、M4A、WAV、AAC、OGG、WebM，最大 50 MB。</p><div class="upload-actions"><label class="file-button" for="audio-file">选择录音<input id="audio-file" type="file" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/aac,audio/ogg,audio/webm,.mp3,.m4a,.wav,.aac,.ogg,.webm" hidden /></label><button type="button" class="secondary-button" id="transcribe-audio">转写录音</button></div><p class="upload-state" id="audio-state">尚未选择录音</p></div></details>
+            <details class="material-extras">
+              <summary>岗位 JD、简历与面后补充</summary>
+              <div class="material-extra-fields">
+                <label id="historical-notes" class="long-field" hidden><span>历史面后备注</span><textarea name="personal_notes" maxlength="8000"></textarea></label>
+                <div class="jd-heading"><label class="long-field grow"><span>岗位 JD</span><textarea name="job_description" maxlength="12000" placeholder="粘贴岗位职责、任职要求和你认为重要的考察点。"></textarea></label><button class="secondary-button compact-button" type="button" id="extract-jd">解析 JD 并搜索</button></div><div class="jd-analysis" id="jd-analysis" hidden></div><div class="jd-research-handoff" id="jd-research-handoff" hidden><div><strong>已按 JD 自动发现面经线索</strong><span></span></div><button class="secondary-button compact-button" type="button" id="open-jd-research">查看资料库</button></div>
+                <div class="inline-surface"><div class="grow"><p class="field-label">关联简历版本</p><select id="resume-select"><option value="">暂不关联简历</option></select><p class="subtle" id="resume-preview">选择一份简历；保存面试时会记录当时的内容快照。</p></div><button class="secondary-button compact-button" data-view="resume-view" type="button">管理简历</button></div><textarea name="resume_context" hidden></textarea>
+                <details id="resume-snapshot" hidden><summary>查看本轮已保存的简历原文</summary><pre class="snapshot-text"></pre></details>
+                <div class="note-questions-bar note-questions-primary"><div class="grow"><p class="field-label">面后速记问卷 · 推荐</p><p class="subtle">用 JD × 简历预判这场最可能被问的点，趁记忆新鲜记录回答，再并入本场转写。</p></div><button class="primary-button compact-button" type="button" id="note-questions">生成速记问卷</button></div>
+                <div class="note-questions" id="note-questions-panel" hidden></div>
+              <div class="field-grid">
+                <label><span>当前状态</span><select name="status"><option>待复盘</option><option>已面试</option><option>待下一轮</option><option>已结束</option></select></label>
+                <label><span>面试结果（自报，可选）</span><select name="outcome"><option value="">暂未填写</option><option value="pending">等待结果</option><option value="passed">通过</option><option value="failed">未通过</option></select></label>
+              </div>
+                <div class="outcome-feedback" id="outcome-feedback"><div><strong>面后结果反馈</strong><span id="outcome-feedback-status">暂未填写</span></div><p id="outcome-feedback-note">面试结束后可以回来补填。它只作为你的训练反馈，不代表录用结果，也不会改变本场 PM 评分。</p></div>
+              </div>
+            </details>
             <p class="validation-empty validation-hint" id="validation-hint" hidden></p>
-            <details class="audio-alt"><summary>面试录音转写（备选，需合规确认）</summary><div class="audio-alt-body"><p class="subtle compliance-note">录音前需取得对方同意；部分公司或地区禁止面试录音。如不确定，请优先使用上方速记问卷。原始音频处理后会从本机临时目录删除，支持 MP3、M4A、WAV、AAC、OGG、WebM，最大 50 MB。</p><div class="upload-actions"><label class="file-button" for="audio-file">选择录音<input id="audio-file" type="file" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/aac,audio/ogg,audio/webm,.mp3,.m4a,.wav,.aac,.ogg,.webm" hidden /></label><button type="button" class="secondary-button" id="transcribe-audio">转写录音</button></div><p class="upload-state" id="audio-state">尚未选择录音</p></div></details>
             <label class="consent-row"><input id="consent-check" type="checkbox" /><span>我确认有权使用这份面试材料进行本地保存、音频转写和 AI 复盘。</span></label>
-            <p class="subtle privacy-note">本地保存不代表不会出网：点击复盘、搜索或转写时，相关材料会发送给你配置的模型/搜索服务；静态 Demo 不发送真实数据。</p><p class="subtle sensitive-warning" id="sensitive-warning" role="status" aria-live="polite" hidden></p><div class="form-actions"><button class="secondary-button" type="submit" id="save-button">保存档案</button><button class="primary-button" type="button" id="review-button">生成 PM 复盘</button><button class="text-button" type="button" id="delete-interview" hidden>删除这场记录</button></div>
+            <p class="subtle privacy-note">本地保存不代表不会出网：点击复盘、搜索或转写时，相关材料会发送给你配置的模型/搜索服务；静态 Demo 不发送真实数据。</p><p class="subtle sensitive-warning" id="sensitive-warning" role="status" aria-live="polite" hidden></p><div class="form-actions"><button class="secondary-button" type="submit" id="save-button">保存档案</button><button class="primary-button" type="button" id="review-button">生成 PM 复盘</button><button class="text-button" type="button" id="discard-intake" hidden>舍弃草稿</button><button class="text-button" type="button" id="delete-interview" hidden>删除这场记录</button></div>
           </form>
-          <section class="panel review-panel"><div class="panel-heading"><div><p class="eyebrow">EVIDENCE-BASED REVIEW</p><h3>复盘与行动</h3></div><span class="review-state" id="review-state">等待资料</span></div><div class="review-empty" id="review-empty"><div class="empty-mark">+</div><p>保存面试资料后，生成一份带原文证据、PM 能力诊断和行动项的复盘。</p></div><div id="review-content" hidden></div></section>
+          <section class="panel review-panel" id="review-panel" aria-label="本场复盘与行动" hidden>
+            <section class="round-material" id="round-material" aria-label="本场档案" hidden>
+              <div class="round-material-heading" hidden>
+                <div><h3 id="round-material-title">本场档案待补材料</h3><p id="round-material-info"></p></div>
+                <button class="secondary-button compact-button" type="button" id="revise-round-transcript">补录本场材料</button>
+              </div>
+              <div class="report-tools">
+                <nav class="report-jumps" aria-label="本场复盘目录">
+                  <button type="button" data-report-section="round-questions">逐题复盘</button>
+                  <button type="button" data-report-section="round-diagnosis">评分与 JD 覆盖</button>
+                  <button type="button" data-report-section="round-actions">训练行动</button>
+                </nav>
+                <button type="button" id="round-transcript-toggle" aria-controls="round-material-preview" aria-expanded="false">查看转写</button>
+              </div>
+              <div id="round-material-preview" hidden>
+                <div class="round-preview-heading"><strong>已保存的面试转写</strong><button class="text-button" type="button" id="review-download-transcript">下载 TXT</button></div>
+                <pre class="snapshot-text"></pre>
+              </div>
+            </section><div class="review-empty" id="review-empty"><div class="empty-mark">+</div><p>保存面试资料后，生成一份带原文证据、PM 能力诊断和行动项的复盘。</p></div><section id="round-changes" aria-label="本场与以往的回答对照" hidden></section><div id="review-content" hidden></div></section>
         </section>
       </section>
 
       <section class="view" id="research-view">
-        <section class="view-header"><div><p class="eyebrow">TRACEABLE PUBLIC RESEARCH</p><h3>面经资料库</h3><p>搜索和 AI 预审会自动回填候选并生成出题线索；只有人工确认后的原帖摘录才进入事实型复盘。</p></div><div class="research-stats"><span>资料 <strong id="research-total">0</strong></span><span>可引用 <strong id="research-usable">0</strong></span><span>待确认 <strong id="research-review">0</strong></span></div></section>
-        <section class="research-grid">
-          <div class="panel discovery-panel"><div class="panel-heading"><div><p class="eyebrow">DISCOVERY</p><h3>搜索候选资料</h3></div></div><form id="discover-form" class="stack-form"><div class="field-grid"><label><span>公司</span><input id="discover-company" maxlength="120" placeholder="例如：美团" /></label><label><span>岗位</span><input id="discover-role" maxlength="120" value="产品经理" /></label><label><span>轮次</span><input id="discover-round" maxlength="80" placeholder="例如：一面" /></label><label><span>主题</span><input id="discover-topic" maxlength="200" placeholder="留空则使用 JD 拆解" /></label><label><span>来源范围</span><select id="discover-platform"><option value="all">全网</option><option value="xiaohongshu">小红书</option><option value="nowcoder">牛客</option></select></label></div><p class="subtle">已解析 JD 时会自动带入职责、能力、指标和面试主题。小红书通过公开搜索识别原帖元数据并自动收录候选，正文仍需原帖可见内容才能作为证据。</p><div class="discovery-actions"><button type="submit" class="primary-button" id="discover-button">联网搜索候选</button><button type="button" class="secondary-button" id="agent-button">智能调研（Agent）</button></div></form><div id="search-meta" class="search-meta" hidden></div><div id="agent-trace" class="agent-trace" hidden></div><div id="discovery-results" class="discovery-results"><p class="empty-copy">先解析 JD，或输入公司、岗位和主题开始搜索。</p></div></div>
-          <form class="panel research-editor" id="research-form"><div class="panel-heading"><div><p class="eyebrow">INGEST &amp; AI GATE</p><h3>录入原帖并预审</h3></div><span class="save-state" id="research-state">新资料</span></div><p class="subtle intro-copy">打开原链接后，只摘录与面试有关的必要正文和有信息量的评论。AI 不会把评论当作事实证明。</p><div class="field-grid"><label class="full-width"><span>标题</span><input id="research-title" maxlength="300" placeholder="原帖标题或你的识别标题" required /></label><label class="full-width"><span>原帖链接</span><input id="research-url" maxlength="2000" placeholder="https://..." required /></label><label><span>平台</span><select id="research-platform"><option>牛客</option><option>小红书</option><option>其他</option></select></label><label><span>发布日期</span><input id="research-date" type="date" /></label><label><span>公司</span><input id="research-company" maxlength="120" placeholder="可留空" /></label><label><span>岗位</span><input id="research-role" maxlength="120" value="产品经理" /></label><label><span>轮次</span><input id="research-round" maxlength="80" placeholder="可留空" /></label><label><span>标签</span><input id="research-tags" maxlength="800" placeholder="指标, case, 一面" /></label></div><label class="long-field"><span>原帖正文摘录</span><textarea id="research-source" maxlength="18000" placeholder="至少 80 个字。只粘贴与面试流程、题目、考察点直接相关的内容。" required></textarea></label><label class="long-field"><span>评论摘录（可选）</span><textarea id="research-comments" maxlength="12000" placeholder="只保留有具体补充、纠错或明显冲突的评论。"></textarea></label><label class="long-field"><span>个人备注（可选）</span><textarea id="research-notes" maxlength="2000" placeholder="例如：已打开原帖，正文细节完整。"></textarea></label><div class="form-actions"><button class="secondary-button" id="research-new" type="button">清空表单</button><button class="primary-button" id="research-assess" type="submit">AI 预审并入库</button></div></form>
+        <section class="view-header" id="research-header" hidden><div><h3>公开资料与来源</h3><p>已确认的原帖可以引用。搜索线索和 AI 预审可用来准备追问。</p></div><div class="research-stats"><span>资料 <strong id="research-total">0</strong></span><span>可引用 <strong id="research-usable">0</strong></span><span>待人工确认 <strong id="research-review">0</strong></span></div></section>
+        <section class="panel research-library">
+          <div id="research-empty" class="library-empty" hidden>
+            <h3>收录第一份面经</h3>
+            <p id="research-empty-context" class="subtle"></p>
+            <div class="discovery-actions">
+              <button type="button" class="primary-button" id="library-start-search" aria-controls="library-search-panel">按岗位找面经</button>
+              <button type="button" class="secondary-button" id="library-start-entry" aria-controls="research-form">录入原帖</button>
+            </div>
+          </div>
+          <div class="panel-heading" id="library-list-heading" hidden><div><h3>已收录资料</h3></div></div><div class="library-filters" hidden>
+          <label>公司<select id="library-company"><option value="">全部公司</option></select></label>
+          <label>岗位<select id="library-role"><option value="">全部岗位</option></select></label>
+          <label>来源状态<select id="library-status"><option value="">全部状态</option><option value="approved">可引用原文</option><option value="pending">待核对线索</option></select></label>
+        </div><div id="research-list" class="research-list"></div></section>
+        <section class="research-grid" id="research-tools" hidden>
+          <div class="panel discovery-panel" id="library-search-panel"><div class="panel-heading"><div><h3>搜索候选资料</h3></div></div><form id="discover-form" class="stack-form"><label id="library-target-field" hidden><span>带入已有岗位</span><select id="library-target"><option value="">独立填写公司和岗位</option></select></label><div class="field-grid"><label><span>公司</span><input id="discover-company" maxlength="120" placeholder="例如：美团" /></label><label><span>岗位</span><input id="discover-role" maxlength="120" value="产品经理" /></label><label><span>轮次</span><input id="discover-round" maxlength="80" placeholder="例如：一面" /></label><label><span>主题</span><input id="discover-topic" maxlength="200" placeholder="例如：实验设计、用户留存" /></label><label><span>来源范围</span><select id="discover-platform"><option value="all">全网</option><option value="xiaohongshu">小红书</option><option value="nowcoder">牛客</option></select></label></div><p class="subtle">此处使用填写的公司、岗位和主题独立搜索。若要针对某场 JD 搜索，在该场面试材料中点「解析 JD 并搜索」。</p><div class="discovery-actions"><button type="submit" class="primary-button" id="discover-button">联网搜索候选</button><button type="button" class="secondary-button" id="agent-button">智能调研（Agent）</button></div></form><div id="search-meta" class="search-meta" hidden></div><div id="agent-trace" class="agent-trace" hidden></div><div id="discovery-results" class="discovery-results"><p class="empty-copy">填写想了解的公司、岗位或面试主题开始搜索。</p></div></div>
+          <form class="panel research-editor" id="research-form"><div class="panel-heading"><div><h3>录入原帖并预审</h3></div><span class="save-state" id="research-state">新资料</span></div><p class="subtle intro-copy">打开原链接后，只摘录与面试有关的必要正文和有信息量的评论。AI 不会把评论当作事实证明。</p><div class="field-grid"><label class="full-width"><span>标题</span><input id="research-title" maxlength="300" placeholder="原帖标题或你的识别标题" required /></label><label class="full-width"><span>原帖链接</span><input id="research-url" maxlength="2000" placeholder="https://..." required /></label><label><span>平台</span><select id="research-platform"><option>牛客</option><option>小红书</option><option>其他</option></select></label><label><span>发布日期</span><input id="research-date" type="date" /></label><label><span>公司</span><input id="research-company" maxlength="120" placeholder="可留空" /></label><label><span>岗位</span><input id="research-role" maxlength="120" value="产品经理" /></label><label><span>轮次</span><input id="research-round" maxlength="80" placeholder="可留空" /></label><label><span>标签</span><input id="research-tags" maxlength="800" placeholder="指标, case, 一面" /></label></div><label class="long-field"><span>原帖正文摘录</span><textarea id="research-source" maxlength="18000" placeholder="至少 80 个字。只粘贴与面试流程、题目、考察点直接相关的内容。" required></textarea></label><label class="long-field"><span>评论摘录（可选）</span><textarea id="research-comments" maxlength="12000" placeholder="只保留有具体补充、纠错或明显冲突的评论。"></textarea></label><label class="long-field"><span>个人备注（可选）</span><textarea id="research-notes" maxlength="2000" placeholder="例如：已打开原帖，正文细节完整。"></textarea></label><div class="form-actions"><button class="secondary-button" id="research-new" type="button">清空表单</button><button class="primary-button" id="research-assess" type="submit">AI 预审并入库</button></div></form>
         </section>
-        <section class="panel research-library"><div class="panel-heading"><div><p class="eyebrow">LIBRARY</p><h3>已收录资料</h3></div></div><div id="research-list" class="research-list"></div></section>
+
       </section>
 
       <section class="view" id="growth-view">
-        <section class="view-header"><div><p class="eyebrow">LONG-TERM MEMORY</p><h3>阶段成长报告</h3><p>生成报告时，会将复盘摘要、长期记忆和已定位的问答原话发送给配置的模型，用于比较回答变化。</p></div><button class="primary-button" id="generate-growth" type="button" disabled>生成阶段报告</button></section>
-        <section class="panel growth-report"><div class="panel-heading"><div><p class="eyebrow">CROSS-STAGE REVIEW</p><h3>报告</h3></div><span class="review-state" id="growth-state">等待数据</span></div><div id="growth-empty" class="review-empty compact"><div class="empty-mark">+</div><p>完成两场面试复盘后，即可生成跨场成长报告。</p></div><div id="growth-content" hidden></div></section>
-        <section class="memory-grid"><div class="panel"><p class="eyebrow">MEMORY SNAPSHOT</p><div id="memory-summary" class="memory-summary"></div></div><div class="panel"><p class="eyebrow">PM COACHING SKILLS</p><div id="skill-list" class="skill-list"></div></div></section>
-        <section class="panel data-controls"><div class="panel-heading"><div><p class="eyebrow">LOCAL DATA LIFECYCLE</p><h3>数据管理</h3></div><span class="save-state" id="data-state">本地数据</span></div><p class="subtle">导出和备份包含本地记录；清理正文不会删除已经生成的结构化复盘，但会标记原始证据已被清除。保留策略默认不自动运行。</p><div class="data-actions"><button class="secondary-button compact-button" id="export-data" type="button">导出 JSON</button><button class="secondary-button compact-button" id="create-backup" type="button">创建本地备份</button><select id="backup-select"><option value="">选择本地备份</option></select><button class="secondary-button compact-button" id="restore-backup" type="button">恢复备份</button><button class="text-button" id="clear-transcripts" type="button">清除历史转写</button><button class="text-button" id="clear-research" type="button">清除面经正文</button><label class="retention-field"><span>保留天数</span><input id="retention-days" type="number" min="1" max="3650" placeholder="例如 180" /></label><button class="secondary-button compact-button" id="retention-preview" type="button">预览保留策略</button><button class="text-button" id="retention-apply" type="button">执行保留策略</button></div></section>
+        <section class="panel growth-report" aria-labelledby="growth-scope">
+          <div class="growth-toolbar">
+            <div>
+              <label id="growth-scope-picker" hidden>比较范围
+                <select id="growth-population">
+                  <option value="personal">个人面试</option>
+                  <option value="practice">练习案例</option>
+                </select>
+              </label>
+              <h3 id="growth-scope">正在读取已复盘的面试</h3>
+              <p class="growth-disclosure">生成时将复盘摘要、长期记忆和已定位的问答原话发送给配置的模型。</p>
+            </div>
+            <div class="growth-command"><button class="primary-button" id="generate-growth" type="button" disabled>生成阶段报告</button><span class="review-state" id="growth-state" role="status">等待数据</span></div>
+          </div>
+          <div id="growth-empty"><p>完成两场复盘后，可以对照同类问题的问答原文。</p><div id="growth-recent-rounds" hidden></div></div>
+          <div id="growth-content" hidden></div>
+        </section>
+        <section class="memory-grid"><div class="panel"><h3>长期记忆</h3><div id="memory-summary" class="memory-summary"></div></div><div class="panel"><h3>PM 能力</h3><div id="skill-list" class="skill-list"></div></div></section>
+        <section class="panel data-controls"><div class="panel-heading"><div><h3>数据管理</h3></div><span class="save-state" id="data-state">本地数据</span></div><p class="subtle">导出和备份包含本地记录；清理正文不会删除已经生成的结构化复盘，但会标记原始证据已被清除。保留策略默认不自动运行。</p><div class="data-actions"><button class="secondary-button compact-button" id="export-data" type="button">导出 JSON</button><button class="secondary-button compact-button" id="create-backup" type="button">创建本地备份</button><select id="backup-select"><option value="">选择本地备份</option></select><button class="secondary-button compact-button" id="restore-backup" type="button">恢复备份</button><button class="text-button" id="clear-transcripts" type="button">清除历史转写</button><button class="text-button" id="clear-research" type="button">清除面经正文</button><label class="retention-field"><span>保留天数</span><input id="retention-days" type="number" min="1" max="3650" placeholder="例如 180" /></label><button class="secondary-button compact-button" id="retention-preview" type="button">预览保留策略</button><button class="text-button" id="retention-apply" type="button">执行保留策略</button></div></section>
       </section>
 
       <section class="view" id="resume-view">
-        <section class="view-header"><div><p class="eyebrow">RESUME LIBRARY</p><h3>简历库</h3><p>上传、解析并维护简历版本。面试档案会保存关联简历的内容快照。</p></div></section>
-        <section class="resume-workspace"><nav class="panel resume-list" id="resume-list"></nav><form class="panel resume-editor" id="resume-form"><div class="panel-heading"><div><p class="eyebrow">EDIT VERSION</p><h3>简历版本</h3></div></div><div class="resume-upload"><div><p class="field-label">从文件解析简历</p><p class="subtle">支持 PDF、PNG、JPG/JPEG、WebP，最大 25 MB。解析后仅回填下方表单，保存后才进入简历库。</p></div><label class="file-button" for="resume-file">选择文件<input id="resume-file" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" hidden /></label><label class="consent-row"><input id="resume-file-consent" type="checkbox" /><span>我同意将这份简历文件临时发送给 Gemini 解析。</span></label><button class="secondary-button compact-button" type="button" id="parse-resume-file">解析文件</button><p class="upload-state" id="resume-file-state">尚未选择文件</p></div><div class="field-grid"><label><span>版本名称</span><input id="resume-name" maxlength="120" placeholder="例如：产品 PM v2" required /></label><label><span>目标岗位</span><input id="resume-target" maxlength="120" placeholder="例如：产品经理" /></label></div><label class="long-field"><span>简历正文</span><textarea id="resume-content" maxlength="24000" placeholder="粘贴简历完整文本或与面试有关的核心内容。" required></textarea></label><div class="form-actions"><button class="secondary-button" type="button" id="new-resume">新建版本</button><button class="primary-button" type="submit" id="save-resume">保存简历</button></div></form></section>
+        <section class="view-header"><div><h3>我的简历版本</h3><p>选择简历可查看用过它的场次，以及当时提交的内容。</p></div></section>
+        <section class="resume-workspace"><nav class="panel resume-list" id="resume-list"></nav><form class="panel resume-editor" id="resume-form"><div class="panel-heading"><div><h3>简历版本</h3></div></div><div id="resume-links" class="resume-links" hidden></div><div class="resume-upload"><div><p class="field-label">从文件解析简历</p><p class="subtle">支持 PDF、PNG、JPG/JPEG、WebP，最大 25 MB。解析后仅回填下方表单，保存后才进入简历库。</p></div><label class="file-button" for="resume-file">选择文件<input id="resume-file" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" hidden /></label><label class="consent-row"><input id="resume-file-consent" type="checkbox" /><span>我同意将这份简历文件临时发送给 Gemini 解析。</span></label><button class="secondary-button compact-button" type="button" id="parse-resume-file">解析文件</button><p class="upload-state" id="resume-file-state">尚未选择文件</p></div><div class="field-grid"><label><span>版本名称</span><input id="resume-name" maxlength="120" placeholder="例如：产品 PM v2" required /></label><label><span>目标岗位</span><input id="resume-target" maxlength="120" placeholder="例如：产品经理" /></label></div><label class="long-field"><span>简历正文</span><textarea id="resume-content" maxlength="24000" placeholder="粘贴简历完整文本或与面试有关的核心内容。" required></textarea></label><div class="form-actions"><button class="secondary-button" type="button" id="new-resume">新建版本</button><button class="primary-button" type="submit" id="save-resume">保存简历</button></div></form></section>
       </section>
     </main>
   </div>
+  <dialog id="application-dialog" aria-labelledby="application-dialog-title">
+    <form id="application-form" class="stack-form">
+      <div class="panel-heading"><h3 id="application-dialog-title">新增岗位</h3><button type="button" id="close-application" class="text-button">关闭</button></div>
+      <div class="field-grid">
+        <label>公司<input name="company" required maxlength="120"></label>
+        <label>岗位名称<input name="role" required maxlength="120"></label>
+        <label>团队或岗位编号（选填）<input name="team" maxlength="120"></label>
+        <label>默认简历<select name="resume_id"><option value="">暂不关联简历</option></select></label>
+      </div>
+      <label>岗位 JD<textarea name="job_description" rows="5" maxlength="12000"></textarea></label>
+      <p class="subtle">新增一轮时带入这份 JD 和简历。已保存的面试保留当时的材料。</p>
+      <div class="form-actions"><button type="button" id="delete-application" class="text-button" hidden>删除空岗位</button><button type="submit" class="primary-button" id="save-application">保存岗位</button></div>
+    </form>
+  </dialog>
   <div class="toast" id="toast" role="status" hidden></div>
+  <dialog id="revisit-picker" aria-labelledby="revisit-picker-title">
+    <form id="revisit-pick-form">
+      <div class="panel-heading"><h3 id="revisit-picker-title">选一道题回看</h3><button type="button" class="text-button" id="revisit-close-picker">关闭</button></div>
+      <label>面试档案<select id="revisit-round"></select></label>
+      <label>本场原题<select id="revisit-question"></select></label>
+      <p id="revisit-picker-state" class="subtle" role="status"></p>
+      <div class="form-actions"><button type="submit" id="revisit-pick" class="primary-button" disabled>放到首页</button></div>
+    </form>
+  </dialog>
+  <dialog id="home-practice" aria-labelledby="home-practice-title">
+    <div class="practice-dialog-top"><span id="home-practice-round"></span><button type="button" class="text-button" id="home-practice-close">关闭</button></div>
+    <h3 id="home-practice-title">练这道题</h3>
+    <div id="home-practice-content"></div>
+    <p id="home-practice-state" role="status"></p>
+  </dialog>
+  <script src="/interview-changes.js"></script>
+  <script src="/question-revisit.js"></script>
+  <script src="/material-drafts.js"></script>
   <script src="/app.js"></script>
+  <script src="/case-import.js"></script>
 </body>
 </html>

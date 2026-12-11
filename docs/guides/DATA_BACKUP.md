@@ -5,7 +5,7 @@
 秋招助手的所有记录都保存在**本机的 JSON 文件**里，默认在 `app/data/`：
 
 ```text
-app/data/interviews.json   # 面试记录 + AI 复盘 + 行动项
+app/data/interviews.json   # 岗位申请、各轮材料快照、AI 复盘、试答和行动项
 app/data/resumes.json      # 简历库各版本
 app/data/research.json     # 面经资料库
 app/data/memory_overrides.json # 长期记忆的用户治理记录
@@ -36,9 +36,11 @@ app/data/backups/          # 版本化备份（默认保留最近 7 份已校验
 cp app/data/*.json ~/autumn-backup-$(date +%Y%m%d)/
 ```
 
-也可以在本地完整版调用 `POST /api/backup` 创建带 SHA-256 校验的备份。每次创建后默认只
+在「成长报告 → 数据管理」选择「创建本地备份」，或调用 `POST /api/backup`，可以创建带 SHA-256 校验的备份。每次创建后默认只
 轮换最近 7 份**已校验**备份；损坏、不可读或旧版未校验备份不会被自动删除。可通过
 `APP_BACKUP_KEEP` 调整保留数量（范围 1–100）。`GET /api/backups` 会显示每份备份的完整性状态。
+
+1.2 版备份一起保存岗位默认 JD、简历、每轮自己的材料和已保存的试答，也包括还没有轮次的岗位。恢复 1.0 或 1.1 版备份时，只有能够确认来自内置示例的副本会合并显示。其他缺少归属的轮次可以在工作台逐场指定岗位。
 
 建议定期把 `app/data/` 整个拷到网盘或另一块硬盘。因为是纯 JSON，任何文本编辑器都能打开查看。
 

@@ -40,12 +40,21 @@ def _is_before(value: Any, cutoff: str) -> bool:
         return text[:10] < cutoff[:10]
 
 
+def transcript_eligible(record, cutoff):
+    return bool(str(record.get("transcript") or "").strip()) and (
+        not cutoff or _is_before(record.get("date") or record.get("updated_at"), cutoff))
+
+
+def excerpt_eligible(record, cutoff):
+    return bool(str(record.get("source_text") or "").strip() or str(record.get("comments_text") or "").strip()) and (
+        not cutoff or _is_before(record.get("published_date") or record.get("updated_at"), cutoff))
+
+
 def _count_interviews(records: Iterable[Dict[str, Any]], cutoff: str) -> int:
     return sum(
         1
         for record in records
-        if str(record.get("transcript", "")).strip()
-        and _is_before(record.get("date") or record.get("updated_at"), cutoff)
+        if transcript_eligible(record, cutoff)
     )
 
 
@@ -53,8 +62,7 @@ def _count_research(records: Iterable[Dict[str, Any]], cutoff: str) -> int:
     return sum(
         1
         for record in records
-        if (str(record.get("source_text", "")).strip() or str(record.get("comments_text", "")).strip())
-        and _is_before(record.get("published_date") or record.get("updated_at"), cutoff)
+        if excerpt_eligible(record, cutoff)
     )
 
 

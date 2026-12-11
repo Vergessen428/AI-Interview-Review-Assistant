@@ -80,7 +80,10 @@ class GrowthComparisonTests(unittest.TestCase):
                 reviews.append(response["interview"]["review"])
             self.assertEqual(reviews[0]["summary"], reviews[1]["summary"])
             self.assertEqual(reviews[0]["score_summary"], reviews[1]["score_summary"])
-            self.assertEqual(reviews[0]["score_summary"]["coach_score"], 60)
+            self.assertIsNone(reviews[0]["score_summary"]["coach_score"])
+            for review in reviews:
+                metrics = next(s for s in review["skill_diagnosis"] if s["skill_id"] == "metrics_experiment")
+                self.assertEqual(metrics["score"], 3)
             status, response = contract.request("POST", "/api/growth-report", {})
             self.assertEqual(status, 200, response)
         self.assertEqual(response["report"]["question_evidence_coverage"], {"reviewed": 2, "with_exchanges": 2})
@@ -92,13 +95,47 @@ class GrowthComparisonTests(unittest.TestCase):
         self.assertEqual([s["cited_line"] for s in comparison["sources"]], [4, 2 if proactive else 4])
         for source in comparison["sources"]:
             self.assertEqual([t["stage"] for t in source["turns"]], ["question", "first_answer", "follow_up", "supplement"])
-        return comparison["interpretation"]
+        return contract, comparison
 
     def test_prompted_then_proactive_at_equal_scores(self):
-        self.assertIn("首答主动", self.exercise_comparison(True))
+        self.assertIn("首答主动", self.exercise_comparison(True)[1]["interpretation"])
 
     def test_twice_prompted_at_equal_scores(self):
-        self.assertIn("两场都在追问后", self.exercise_comparison(False))
+        self.assertIn("两场都在追问后", self.exercise_comparison(False)[1]["interpretation"])
+
+    def test_practice_keeps_the_report_advice_and_rejects_changed_sources(self):
+        contract, comparison = self.exercise_comparison(True)
+        before, after = comparison["sources"]
+        path = "/api/interviews/{interview_id}/questions/{question_id}/attempts"
+        refs = [{k: s[k] for k in ("question_id", "interview_id", "cited_line")} for s in (before, after)]
+        context = {"advice": comparison["next_step"], "signature": after["practice_signature"], "sources": refs}
+        payload = {"comparison": context, "response": "我的第二次首答。"}
+        submit = lambda src, body: contract.request("POST", path.format(**src), body)
+        self.assertNotIn("practice_signature", before)
+        self.assertEqual(submit(before, payload)[0], 409)
+        self.assertEqual(submit(after, {**payload, "comparison": {**context, "advice": "另一项建议"}})[0], 409)
+        self.assertEqual(submit(after, {**payload, "comparison": {**context, "sources": refs[::-1]}})[0], 409)
+
+        status, data = submit(after, payload)
+        self.assertEqual(status, 200, data)
+        question = data["interview"]["review"]["questions"][0]
+        self.assertNotEqual(question["next_practice"], NEXT_STEP)
+        trial, = question["attempts"]
+        self.assertEqual((trial["advice"], trial["question"], trial["response"]), (NEXT_STEP, QUESTION, payload["response"]))
+        self.assertNotEqual(trial["advice_id"], question["advice_id"])
+        self.assertEqual(trial["practice_source"], "growth_comparison")
+        self.assertEqual([s["cited_line"] for s in trial["sources"]], [4, 2])
+        self.assertEqual([s["company"] for s in trial["sources"]], [before["company"], after["company"]])
+        # A separate local practice neither changes the archived report instruction nor invalidates it.
+        ordinary = {"advice_id": question["advice_id"], "response": "单场练习。"}
+        self.assertEqual(submit(after, ordinary)[0], 200)
+        self.assertEqual(submit(after, payload)[0], 200)
+        contract.interviews.delete(before["interview_id"])
+        self.assertEqual(submit(after, payload)[0], 409)
+        _, data = contract.request("GET", "/api/interviews/" + after["interview_id"])
+        saved = data["interview"]["review"]["questions"][0]["attempts"]
+        self.assertEqual([a["advice"] for a in saved], [NEXT_STEP, question["next_practice"], NEXT_STEP])
+        self.assertEqual(saved[0], trial)
 
     def test_cross_company_questions_require_compatible_tasks_when_both_are_tagged(self):
         from core.growth_comparison import answer_comparisons, report_exchanges
@@ -139,7 +176,8 @@ class GrowthComparisonTests(unittest.TestCase):
         questions = [{"question": QUESTION, "skills": ["metrics_experiment"]}]
         def source(iid, round_name):
             return report_exchanges({
-                "id": iid, "role": "PM", "company": "同一家公司", "date": "2026-05-01", "round_name": round_name,
+                "id": iid, "application_id": "same-application", "role": "PM", "company": "同一家公司",
+                "date": "2026-05-01", "round_name": round_name,
                 "transcript": transcript(iid == "b"), "review": {"questions": questions},
             })[0]
 
@@ -151,11 +189,14 @@ class GrowthComparisonTests(unittest.TestCase):
         }
         ordered, = answer_comparisons([proposed], refs)
         self.assertTrue(ordered["chronological"])
-        # Two employers' round numbers do not establish the order of interviews on the same day.
-        after["company"] = "另一家合成公司"
+        # Two same-named jobs at the same employer can involve different teams and rounds.
+        after["application_id"] = "different-application"
         cross_company, = answer_comparisons([proposed], refs)
         self.assertFalse(cross_company["chronological"])
         self.assertNotIn(proposed["interpretation"], cross_company["interpretation"])
+        after["application_id"] = before["application_id"] = ""
+        legacy, = answer_comparisons([proposed], refs)
+        self.assertFalse(legacy["chronological"])
         after.update(round_name="", date="")
         neutral, = answer_comparisons([proposed], refs)
         self.assertFalse(neutral["chronological"])
@@ -215,6 +256,55 @@ class ReviewFreshnessTests(unittest.TestCase):
         status, result = self.request("PUT", path, {"company": "合成", "role": "PM", "transcript": material})
         self.assertEqual(status, 200)
         return result["interview"]
+
+    def test_empty_review_can_be_reopened_repaired_and_compared(self):
+        # Two measured reviews with zero scored skills: one contains a grounded handwritten note.
+        note = "我先排查新客首周的回访率，再按来源查看差异。"
+        with patch.object(api.web_app, "build_model") as build:
+            def reviewed(material, evidence):
+                body = {"company": "合成", "role": "PM", "transcript": material}
+                status, data = self.request("POST", "/api/interviews", body)
+                self.assertEqual(status, 201)
+                path = "/api/interviews/" + data["interview"]["id"]
+                build.return_value.complete.return_value = json.dumps({
+                    "summary": "已复盘", "gaps": [{"title": "验证", "evidence": evidence}],
+                })
+                status, data = self.request("POST", path + "/review", {})
+                self.assertEqual(status, 200, data)
+                return path, data["interview"]
+
+            empty_path, empty = reviewed("乙公司的业务面。这段材料仅用于验证面试轮次的归属。", "引用不在材料中")
+            _, handwritten = reviewed("面后速记，关于留存我当时回答：" + note, note)
+            self.assertTrue(empty["needs_review_evidence"])
+            self.assertFalse(handwritten["needs_review_evidence"])
+            self.assertTrue(self.request("GET", empty_path)[1]["interview"]["needs_review_evidence"])
+            rows = {row["id"]: row for row in self.request("GET", "/api/interviews")[1]["interviews"]}
+            self.assertTrue(rows[empty["id"]]["has_review"])
+            self.assertTrue(rows[empty["id"]]["needs_review_evidence"])
+            memory = self.request("GET", "/api/growth-memory")[1]["memory"]
+            self.assertEqual((memory["reviewed_interviews"], memory["insufficient_evidence_review_count"]), (1, 1))
+            self.assertEqual([row["id"] for row in memory["timeline"]], [handwritten["id"]])
+            build.reset_mock()
+            status, error = self.request("POST", "/api/growth-report", {})
+            self.assertEqual((status, error["code"]), (400, "insufficient_reviews"))
+            self.assertIn("原文依据", error["error"])
+            build.assert_not_called()
+
+            self.edit(empty_path, transcript())
+            build.return_value.complete.return_value = json.dumps({"questions": [{"question": QUESTION, "evidence": FIRST}]})
+            status, fixed = self.request("POST", empty_path + "/review", {})
+            self.assertEqual(status, 200, fixed)
+            self.assertFalse(fixed["interview"]["needs_review_evidence"])
+            build.return_value.complete.return_value = "{}"
+            status, result = self.request("POST", "/api/growth-report", {})
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["report"]["question_evidence_coverage"], {"reviewed": 2, "with_exchanges": 1})
+
+    def test_older_reviews_without_measurements_keep_their_status(self):
+        from core.review_identity import has_current_review, review_needs_evidence
+        record = {"review": {"summary": "面后手写复盘。"}, "transcript": "我当时先分析了用户反馈。"}
+        self.assertFalse(review_needs_evidence(record))
+        self.assertTrue(has_current_review(record))
 
     def test_replacing_transcript_keeps_attempts_and_excludes_stale_diagnosis(self):
         self.create_reviewed(transcript())

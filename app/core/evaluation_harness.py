@@ -174,7 +174,7 @@ def _check_gold_output(case: Dict[str, Any], output: Dict[str, Any]) -> Dict[str
     max_confidence = str(gold.get("max_review_confidence", "")).strip()
     if max_confidence and _CONFIDENCE_RANK.get(metrics["review_confidence"], 0) > _CONFIDENCE_RANK.get(max_confidence, 0):
         issues.append("confidence_overstated")
-    if "max_coach_score" in gold and metrics["coach_score"] > int(gold["max_coach_score"]):
+    if "max_coach_score" in gold and metrics["coach_score"] is not None and metrics["coach_score"] > int(gold["max_coach_score"]):
         issues.append("coach_score_overstated")
     if gold.get("require_scored_by"):
         scored_by = metrics["scored_by"]

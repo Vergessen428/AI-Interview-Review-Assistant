@@ -7,17 +7,34 @@ database. Writes are atomic (temp file + os.replace) and guarded by a lock.
 import copy
 import json
 import os
+import re
 import threading
 import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from .demo_interview import is_builtin_demo, preferred_demo
-from .review_identity import identify_review, action_signature
-from .question_evidence import candidate_quote, question_exchanges, question_text
-from .local_store import read_json_value
+from .applications import application_fields, application_id, application_index, unpack_archive
+from .coaching_evidence import audit_coaching
+from .data_retention import transcript_eligible
+from .score_evidence import limit_sparse_score
+from .demo_interview import (DEMO_APPLICATION_ID, SAMPLE_ASSESSMENT_FIELDS, has_legacy_sample_scores,
+                             is_builtin_demo, preferred_demo)
+from .interview_review import sample_review
+from .review_identity import identify_review, action_signature, advice_signature, review_needs_evidence
+from .probe_scope import verified_probe_scopes
+from .question_evidence import (
+    candidate_quote, complete_block_questions, first_answer_source, has_explanation,
+    mark_incomplete_assessment, needs_assessment_repair, question_exchanges, question_text,
+    restore_diagnostic_sources,
+)
+from .question_revisit import revisit_snapshot, update_revisit
+from .practice_feedback import attempt_feedback, conversion_exercise
+from .growth_practice import GrowthPractice
+from .local_store import StoreDataError, read_json_value
+from .resume_store import MAX_RESUME_CHARS
 from .pm_skills import normalise_jd_profile
+from .practice_cases import case_source_fields, practice_application, practice_question_outline, retain_legacy_case_source
 from .research_grounding import calculate_relevance
 
 
@@ -38,34 +55,97 @@ def _unique_matches(old, new, keys):
     return matches, [item for j, item in enumerate(old) if j not in used]
 
 
+class InterviewEditConflict(ValueError):
+    pass
+
+
 class InterviewStore:
     def __init__(self, path: str) -> None:
         self.path = path
         self._lock = threading.Lock()
+        self.growth_practice = GrowthPractice()
         os.makedirs(os.path.dirname(path), exist_ok=True)
 
     def list(self) -> List[Dict[str, Any]]:
+        return self.workspace()["interviews"]
+
+    def workspace(self) -> Dict[str, Any]:
         with self._lock:
-            records = self._read_all()
-        chosen = preferred_demo(records)
-        summaries = []
-        for record in sorted(records, key=lambda item: item["updated_at"], reverse=True):
-            summary = self._summary(record)
-            summary["demo_duplicate"] = chosen is not None and record is not chosen and is_builtin_demo(record)
-            summaries.append(summary)
-        return summaries
+            records, registered = self._read_bundle()
+            self._prepare_records(records, registered)
+            groups = application_index(records, registered)
+            chosen = preferred_demo(records)
+            summaries = []
+            for record in sorted(records, key=lambda item: item.get("updated_at", ""), reverse=True):
+                summary = self._summary(record)
+                summary["application_team"] = groups[record["application_id"]].get("team", "")
+                summary.update(case_source_fields(record, summary["application_team"]))
+                summary["demo_duplicate"] = chosen is not None and record is not chosen and is_builtin_demo(record)
+                summaries.append(summary)
+            return {"interviews": summaries, "applications": list(groups.values()),
+                    "question_revisit": revisit_snapshot(records, groups)}
+
+    def change_revisit(self, payload):
+        with self._lock:
+            records, registered = self._read_bundle()
+            self._prepare_records(records, registered)
+            update_revisit(records, payload)
+            self._write_all(records, registered)
+            return revisit_snapshot(records, application_index(records, registered))
+
+    def archive_snapshot(self):
+        with self._lock:
+            records, registered = self._read_bundle()
+            self._prepare_records(records, registered)
+            return {"interviews": records, "applications": registered}
+
+    def save_application(self, payload, aid=None):
+        with self._lock:
+            records, registered = self._read_bundle()
+            groups = application_index(records, registered)
+            if aid is not None and aid not in groups:
+                return None
+            entry = application_fields(groups.get(aid, {}))
+            entry.update(application_fields(payload, partial=True))
+            if not entry.get("company") or not entry.get("role"):
+                raise ValueError("请填写公司名称和岗位名称。")
+            entry["id"] = aid or uuid.uuid4().hex
+            registered = [app for app in registered if app["id"] != entry["id"]] + [entry]
+            self._write_all(records, registered)
+            return {**entry, "legacy": False, "round_count": groups.get(aid, {}).get("round_count", 0)}
+
+    def delete_application(self, aid):
+        with self._lock:
+            records, registered = self._read_bundle()
+            if any(application_id(record) == aid for record in records):
+                raise ValueError("这个岗位仍有面试记录。请先将轮次移至其他岗位，或逐场删除。")
+            kept = [entry for entry in registered if entry["id"] != aid]
+            if len(kept) == len(registered):
+                return False
+            self._write_all(records, kept)
+            return True
 
     def get(self, interview_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            for record in self._read_all():
+            records, registered = self._read_bundle()
+            for record in self._prepare_records(records, registered):
                 if record["id"] == interview_id:
-                    return copy.deepcopy(record)
+                    team = application_index(records, registered)[record["application_id"]]["team"]
+                    return {**copy.deepcopy(record), **case_source_fields(record, team),
+                            "needs_review_evidence": review_needs_evidence(record)}
         return None
 
     def records(self) -> List[Dict[str, Any]]:
         """Return full records for local aggregate memory, never just sidebar summaries."""
         with self._lock:
-            return copy.deepcopy(self._read_all())
+            records, registered = self._read_bundle()
+            self._prepare_records(records, registered)
+            return self._records_with_sources(records, registered)
+
+    @staticmethod
+    def _records_with_sources(records, registered):
+        groups = application_index(records, registered)
+        return [{**record, **case_source_fields(record, groups[application_id(record)]["team"])} for record in records]
 
     def _new_record(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         now = self._now()
@@ -77,49 +157,163 @@ class InterviewStore:
     def load_demo(self, sample):
         with self._lock:
             records = self._read_all()
-            existing = preferred_demo(records)
-            if existing is not None:
-                return existing, False
-            record = self._new_record(sample)
+            record = preferred_demo(records)
+            created = record is None
+            if created:
+                record = self._new_record(sample)
+                record["application_id"] = DEMO_APPLICATION_ID
+                records.append(record)
+            elif record.get("review") or record.get("transcript_cleared"):
+                return record, False
+            # Some older sample loaders saved only the materials. Complete that exact
+            # sample in place while keeping its interview ID and user-owned notes.
             record["review"] = copy.deepcopy(sample["review"])
             identify_review(record["review"])
             for action in record["review"].get("action_plan", []):
                 self._bind_action_source(action, record)
-            records.append(record)
+            self._refresh_question_evidence(record)
+            audit_coaching(record)
             self._write_all(records)
-            return record, True
+            return record, created
 
     def create(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        record = self._new_record(payload)
+        return self.create_with_status(payload)[0]
+
+    def create_with_status(self, payload: Dict[str, Any]):
         with self._lock:
-            records = self._read_all()
+            records, registered = self._read_bundle()
+            creation_id = payload.get("client_creation_id")
+            if creation_id is not None:
+                if not isinstance(creation_id, str) or not re.fullmatch(r"[a-f0-9]{32}", creation_id):
+                    raise ValueError("录入草稿标识无效，请重新打开录入页。")
+                existing = next((row for row in records if row.get("client_creation_id") == creation_id), None)
+                if existing is not None:
+                    return copy.deepcopy(existing), False
+            aid = payload.get("application_id")
+            if aid is not None and not isinstance(aid, str):
+                raise ValueError("请选择有效的岗位申请。")
+            groups = application_index(records, registered) if aid or "practice_case_id" in payload else {}
+            if "practice_case_id" in payload:
+                aid = practice_application(payload, records, groups)
+            if aid:
+                group = groups.get(aid)
+                if group is None:
+                    raise ValueError("所选岗位申请已不存在，请重新选择。")
+                details = {**application_fields(group), **payload, "company": group["company"], "role": group["role"]}
+                # A legacy application can outlive its founding round. Register its defaults
+                # the first time it is explicitly used so its identity is preserved.
+                if not any(app["id"] == aid for app in registered):
+                    registered.append({**application_fields(group), "id": aid})
+            else:
+                details = payload
+                aid = DEMO_APPLICATION_ID if is_builtin_demo(payload) else uuid.uuid4().hex
+                if aid != DEMO_APPLICATION_ID:
+                    registered.append({**application_fields(payload), "id": aid})
+            record = self._new_record(details)
+            record["application_id"] = aid
+            if creation_id:
+                record["client_creation_id"] = creation_id
+            if "practice_case_id" in payload:
+                record["practice_case_id"] = payload["practice_case_id"]
             records.append(record)
-            self._write_all(records)
-        return copy.deepcopy(record)
+            self._write_all(records, registered)
+        return copy.deepcopy(record), True
 
     def update(self, interview_id: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         with self._lock:
-            records = self._read_all()
+            records, registered = self._read_bundle()
+            self._prepare_records(records, registered)
             for index, record in enumerate(records):
                 if record["id"] != interview_id:
                     continue
+                expected = payload.get("expected_fields")
+                if expected is not None:
+                    if not isinstance(expected, dict):
+                        raise ValueError("编辑基准无效，请重新打开档案。")
+                    for key in expected.keys() & payload.keys():
+                        if record.get(key) != expected[key] and record.get(key) != payload[key]:
+                            raise InterviewEditConflict("这场档案的同一项已在别处更新。当前草稿已保留，请打开最新档案核对。")
                 merged = dict(record)
                 merged.update(self._normalise(payload, partial=True))
+                aid = payload.get("application_id")
+                if aid is not None and not isinstance(aid, str):
+                    raise ValueError("请选择有效的岗位申请。")
+                groups = application_index(records, registered)
+                if aid and aid == record["application_id"]:
+                    for field in ("company", "role"):
+                        merged[field] = record.get(field, "")
+                if aid and aid != record["application_id"]:
+                    group = groups.get(aid)
+                    if group is None:
+                        raise ValueError("所选岗位申请已不存在，请重新选择。")
+                    merged.update(application_id=aid, company=group["company"], role=group["role"])
+                    if not any(app["id"] == aid for app in registered):
+                        registered.append({**application_fields(group), "id": aid})
+                if expected is not None and not (merged.get("company") and merged.get("role")):
+                    raise ValueError("请填写公司和岗位。")
+                retain_legacy_case_source(record, merged, groups)
+                jd_changed = merged.get("job_description", "") != record.get("job_description", "")
+                if jd_changed:
+                    # Reuse analysis only if the caller supplied it for the new JD.
+                    if merged.get("jd_analysis") == record.get("jd_analysis"):
+                        merged["jd_analysis"] = None
+                    if "jd_profile" not in payload:
+                        merged["jd_profile"] = None
                 merged["jd_profile"] = normalise_jd_profile(merged.get("job_description", ""), merged.get("jd_analysis"), merged.get("role", ""), merged.get("jd_profile"))
                 merged["updated_at"] = self._now()
                 records[index] = merged
-                if merged.get("transcript") != record.get("transcript"):
+                transcript_changed = merged.get("transcript") != record.get("transcript")
+                if transcript_changed:
                     merged.pop("transcript_cleared", None)
                     merged.pop("transcript_cleared_at", None)
-                    if isinstance(merged.get("review"), dict):
-                        merged["review_stale"] = True
-                        self._refresh_question_evidence(merged)
-                        self._apply_validations(records)
-                self._write_all(records)
+                    merged.pop("cleared_builtin_demo", None)
+                date_changed = merged.get("date") != record.get("date")
+                if (transcript_changed or jd_changed or date_changed) and isinstance(merged.get("review"), dict):
+                    merged["review_stale"] = True
+                    self._refresh_question_evidence(merged)
+                    audit_coaching(merged)
+                    self._apply_validations(records, registered)
+                self._write_all(records, registered)
                 return copy.deepcopy(merged)
         return None
 
-    def save_review(self, interview_id: str, review: Dict[str, Any], expected_transcript: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def save_question_assessments(self, snapshot, corrections):
+        """Merge only newly verified question assessments into the unchanged source review."""
+        with self._lock:
+            records = self._read_all()
+            record = next((r for r in records if r["id"] == snapshot["id"]), None)
+            if not record or record.get("review_stale") or any(record.get(k) != snapshot.get(k)
+                    for k in ("transcript", "job_description", "review")):
+                raise ValueError("校对期间档案已更新，请重新打开这场复盘。")
+            review = record["review"]
+            proposed = {q.get("question_id"): q for q in corrections.get("questions", []) if q.get("evidence_source")}
+            questions = review.get("questions") or []
+            changed = 0
+            for question, exchange in zip(questions, question_exchanges(record["transcript"], questions)):
+                item = proposed.get(question.get("question_id"))
+                if (not item or not needs_assessment_repair(question) or not has_explanation(item.get("assessment"))
+                        or not item.get("assessment_scored_by") or item.get("assessment_status") == "needs_explanation"):
+                    continue
+                source = item["evidence_source"]
+                if not any(t["role"] == "candidate" and t["line"] == source["line"] and
+                           source["quote"] in t["text"] for t in exchange):
+                    continue
+                for key in ("evidence", "evidence_source", "evidence_quality", "assessment", "score", "assessment_scored_by"):
+                    question[key] = copy.deepcopy(item[key])
+                if item.get("next_practice") and item.get("advice_id"):
+                    question.update(next_practice=item["next_practice"], advice_id=item["advice_id"],
+                                    practice_criterion=item.get("practice_criterion", ""))
+                question.pop("assessment_status", None)
+                changed += 1
+            if changed:
+                review.setdefault("review_quality", {})["answered_questions"] = sum(
+                    bool(q.get("answer_summary") or q.get("evidence_quality") == "verified") for q in questions)
+                record["updated_at"] = self._now()
+                self._write_all(records)
+            return changed
+
+    def save_review(self, interview_id: str, review: Dict[str, Any], expected_transcript: Optional[str] = None,
+                    expected_jd: Optional[str] = None, expected_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
         with self._lock:
             records = self._read_all()
             for index, record in enumerate(records):
@@ -127,6 +321,10 @@ class InterviewStore:
                     continue
                 if expected_transcript is not None and record.get("transcript", "") != expected_transcript:
                     raise ValueError("生成期间转写已变更，请根据已保存的新转写重新复盘。")
+                if expected_jd is not None and record.get("job_description", "") != expected_jd:
+                    raise ValueError("生成期间岗位 JD 已变更，请根据已保存的新材料重新复盘。")
+                if expected_date is not None and (record.get("date") or "") != expected_date:
+                    raise ValueError("生成期间面试日期已变更，请按新日期重新复盘。")
                 stored_review = copy.deepcopy(review) if isinstance(review, dict) else {}
                 previous_review = record.get("review") if isinstance(record.get("review"), dict) else {}
                 identify_review(stored_review)
@@ -141,19 +339,17 @@ class InterviewStore:
                     question.pop("attempts", None)
                     if previous:
                         question["question_id"] = previous["question_id"]
-                        if previous.get("next_practice") == question.get("next_practice"):
+                        if advice_signature(previous) == advice_signature(question):
                             question["advice_id"] = previous["advice_id"]
+                        else:
+                            question["advice_id"] = advice_signature(question)
                         question["attempts"] = copy.deepcopy(previous.get("attempts") or [])
                 archive.extend(item for item in unmatched if item.get("attempts"))
 
                 actions = stored_review.get("action_plan") or []
                 old_actions = [a for a in previous_review.get("action_plan") or [] if isinstance(a, dict)]
-                matches, unmatched = _unique_matches(old_actions, actions, [
-                    action_signature,
-                    lambda a: a.get("action"),
-                    lambda a: self._action_source_key(a) if a.get("source_gap_ids") else "",
-                    lambda a: tuple(sorted(a.get("source_gap_ids") or [])),
-                ])
+                matches, unmatched = _unique_matches(old_actions, actions, [action_signature])
+                reserved = {a.get("id") for a in [*old_actions, *archive] if isinstance(a, dict)}
                 for i, action in enumerate(actions):
                     previous = matches.get(i)
                     action.pop("validation", None)
@@ -161,13 +357,19 @@ class InterviewStore:
                         for field in ("id", "done", "completed_at", "acceptance_status", "acceptance_note", "attempts", "training_progress", "validation"):
                             if field in previous:
                                 action[field] = copy.deepcopy(previous[field])
+                    elif action["id"] in reserved:
+                        # An outdated tab must not be able to post to a different exercise.
+                        action["id"] = "action-" + uuid.uuid4().hex
                     self._bind_action_source(action, record)
-                archive.extend(item for item in unmatched if item.get("attempts") or item.get("done") or item.get("acceptance_note"))
+                archive.extend(item for item in unmatched if item.get("attempts") or item.get("done")
+                               or item.get("acceptance_note") or item.get("acceptance_status") in {"passed", "needs_retry"})
                 identify_review(stored_review)
                 if archive:
                     stored_review["unmatched_practice"] = archive
                 record["review"] = stored_review
                 record.pop("review_stale", None)
+                self._refresh_question_evidence(record)
+                audit_coaching(record)
                 record["updated_at"] = self._now()
                 records[index] = record
                 self._write_all(records)
@@ -182,26 +384,22 @@ class InterviewStore:
         action.setdefault("source_round_name", str(record.get("round_name", ""))[:80])
         action.setdefault("source_role", str(record.get("role", ""))[:120])
 
-    @staticmethod
-    def _action_source_key(action: Dict[str, Any]) -> str:
-        gaps = sorted({str(value).strip() for value in action.get("source_gap_ids", []) if str(value).strip()})
-        skills = sorted({str(value).strip() for value in action.get("source_skill_ids", []) if str(value).strip()})
-        if not gaps and not skills:
-            return ""
-        return "gaps=%s|skills=%s" % (",".join(gaps), ",".join(skills))
-
     def reconcile_validations(self, records: List[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """Persist deterministic validation projections after review writes."""
         with self._lock:
-            all_records = copy.deepcopy(records) if isinstance(records, list) else self._read_all()
-            self._apply_validations(all_records)
-            self._write_all(all_records)
+            all_records, registered = self._read_bundle()
+            if isinstance(records, list):
+                all_records = copy.deepcopy(records)
+                self._apply_validations(all_records, registered)
+            else:
+                self._prepare_records(all_records, registered)
+            self._write_all(all_records, registered)
             return copy.deepcopy(all_records)
 
-    def _apply_validations(self, records):
+    def _apply_validations(self, records, registered):
         from .growth_memory import compute_validations
 
-        validations = compute_validations(records)
+        validations = compute_validations(self._records_with_sources(records, registered))
         for record in records:
             if record.get("review_stale"):
                 continue
@@ -226,34 +424,38 @@ class InterviewStore:
             self._write_all(kept)
             return True
 
-    def replace_all(self, records: List[Dict[str, Any]]) -> None:
-        if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
-            raise ValueError("面试备份结构无效。")
+    def replace_all(self, archive) -> None:
+        records, registered = unpack_archive(archive)
         with self._lock:
-            self._write_all(copy.deepcopy(records))
+            self._write_all(records, registered)
 
     def clear_transcripts(self, before: str = "") -> int:
         changed = 0
         with self._lock:
-            records = self._read_all()
+            records, registered = self._read_bundle()
+            self._prepare_records(records, registered)
+            groups = application_index(records, registered)
             for record in records:
-                marker = str(record.get("date") or record.get("updated_at") or "")
-                if before and marker and marker >= before:
+                if not transcript_eligible(record, before):
                     continue
-                if not str(record.get("transcript", "")):
-                    continue
+                # Older catalog imports are recognised by their original text.
+                # Keep that provenance even when retention removes the text.
+                record.update(case_source_fields(record, groups[application_id(record)]["team"]))
+                if is_builtin_demo(record):
+                    record["cleared_builtin_demo"] = True
                 record["transcript"] = ""
                 record["transcript_cleared"] = True
                 record["transcript_cleared_at"] = self._now()
                 review = record.get("review") if isinstance(record.get("review"), dict) else None
                 if review is not None:
+                    audit_coaching(record)
                     quality = review.setdefault("review_quality", {})
                     note = "原始转写已由用户清除，历史证据不应重新解释。"
                     quality["data_quality"] = (str(quality.get("data_quality", "")).strip() + " " + note).strip()[:1500]
                 record["updated_at"] = self._now()
                 changed += 1
             if changed:
-                self._write_all(records)
+                self._write_all(records, registered)
         return changed
 
     def set_action_done(
@@ -300,22 +502,37 @@ class InterviewStore:
                 return copy.deepcopy(record)
         return None
 
-    def add_question_attempt(self, interview_id, question_id, advice_id, response):
+    def add_question_attempt(self, interview_id, question_id, advice_id, response, comparison=None, counts=None):
         response = str(response or "").strip()
-        if not response or len(response) > 4000:
+        if (not response and counts is None) or len(response) > 4000:
             raise ValueError("请填写 1 到 4000 字的试答。")
         with self._lock:
             records = self._read_all()
+            context = None
+            if comparison is not None:
+                context = self.growth_practice.resolve(comparison, interview_id, question_id, records)
             for record in records:
                 if record.get("id") != interview_id:
                     continue
                 for question in (record.get("review") or {}).get("questions") or []:
-                    if question.get("question_id") != question_id or question.get("advice_id") != advice_id:
+                    if question.get("question_id") != question_id:
                         continue
+                    practice = question.get("coaching_practice") or {}
+                    if context:
+                        saved_advice = context
+                    elif advice_id and advice_id == question.get("advice_id"):
+                        saved_advice = {"advice_id": advice_id, "advice": question.get("next_practice", ""),
+                                        "practice_criterion": question.get("practice_criterion", "")}
+                    elif advice_id and advice_id == practice.get("advice_id"):
+                        saved_advice = {"advice_id": advice_id, "advice": practice["practice"]}
+                    else:
+                        continue
+                    feedback = attempt_feedback(question, saved_advice, record["review"].get("action_plan") or [], counts)
+                    if not response:
+                        response = f"算例作答：分子 {feedback['numerator']}，分母 {feedback['denominator']}。"
                     question.setdefault("attempts", []).append({
-                        "id": uuid.uuid4().hex[:10], "response": response, "created_at": self._now(),
-                        "question_id": question_id, "advice_id": advice_id,
-                        "advice": question.get("next_practice", ""),
+                        "id": uuid.uuid4().hex[:10], "response": response, "created_at": self._now(), "feedback": feedback,
+                        "question_id": question_id, "question": question.get("question", ""), **saved_advice,
                     })
                     record["updated_at"] = self._now()
                     self._write_all(records)
@@ -403,19 +620,44 @@ class InterviewStore:
         questions = [q for q in review.get("questions") or [] if isinstance(q, dict)]
         exchanges = question_exchanges(record.get("transcript"), questions)
         for question, exchange in zip(questions, exchanges):
+            question["first_answer_source"] = None if record.get("review_stale") else first_answer_source(exchange)
+            question.pop("practice_example", None)
+            example = conversion_exercise(question, exchange)
+            if example:
+                question["practice_example"] = example
+            question["follow_up_scope"] = [] if record.get("review_stale") else verified_probe_scopes(question.get("follow_up_scope"), exchange)
+            mark_incomplete_assessment(question)
             if question.get("evidence_quality") == "verified":
                 source = candidate_quote(question.get("evidence"), exchange)
                 question["evidence_source"] = source
                 if not source:
                     question["evidence_quality"] = "unverified"
+            if question.get("evidence_quality") in {"unverified", "missing"}:
+                question["score"] = None
 
     def _read_all(self) -> List[Dict[str, Any]]:
-        records = read_json_value(self.path, [], list, "面试")
+        records, registered = self._read_bundle()
+        return self._prepare_records(records, registered)
+
+    def _read_bundle(self):
+        value = read_json_value(self.path, [], (list, dict), "面试")
+        try:
+            return unpack_archive(value)
+        except ValueError as exc:
+            raise StoreDataError("面试或岗位档案结构无效，请先恢复备份。") from exc
+
+    def _prepare_records(self, records, registered):
+        current_sample = None
         for record in records:
             if not isinstance(record, dict):
                 continue
+            record["application_id"] = application_id(record)
             review = record.get("review")
             if isinstance(review, dict):
+                if has_legacy_sample_scores(record):
+                    if current_sample is None:
+                        current_sample = sample_review()
+                    review.update({key: copy.deepcopy(current_sample[key]) for key in SAMPLE_ASSESSMENT_FIELDS})
                 # The old UI submitted just one shared ID for these rows. Retain
                 # the record exactly as written; a matching title on a later
                 # rerun cannot reveal which row the user actually clicked.
@@ -429,8 +671,15 @@ class InterviewStore:
                             item["attempts"] = []
                             for status in ("training_progress", "done", "completed_at", "acceptance_status", "acceptance_note"):
                                 item.pop(status, None)
+                if not record.get("review_stale") and isinstance(review.get("questions"), list):
+                    questions = [q for q in review["questions"] if isinstance(q, dict)]
+                    transcript = record.get("transcript")
+                    review["questions"] = complete_block_questions(transcript, questions, practice_question_outline(transcript))
                 identify_review(review)
                 self._refresh_question_evidence(record)
+                restore_diagnostic_sources(record)
+                limit_sparse_score(review, historical=True)
+                audit_coaching(record)
             record["jd_profile"] = normalise_jd_profile(
                 record.get("job_description", ""),
                 record.get("jd_analysis"),
@@ -438,13 +687,16 @@ class InterviewStore:
                 record.get("jd_profile"),
             )
         # Rebuild derived labels on read so restored archives and deletions use current evidence.
-        self._apply_validations(records)
+        self._apply_validations(records, registered)
         return records
 
-    def _write_all(self, records: List[Dict[str, Any]]) -> None:
+    def _write_all(self, records: List[Dict[str, Any]], registered=None) -> None:
+        if registered is None:
+            _, registered = self._read_bundle()
+        archive = {"interviews": records, "applications": registered} if registered else records
         temporary_path = self.path + ".tmp"
         with open(temporary_path, "w", encoding="utf-8") as handle:
-            json.dump(records, handle, ensure_ascii=False, indent=2)
+            json.dump(archive, handle, ensure_ascii=False, indent=2)
         os.replace(temporary_path, self.path)
 
     def _normalise(self, payload: Dict[str, Any], partial: bool = False) -> Dict[str, Any]:
@@ -455,7 +707,7 @@ class InterviewStore:
             "date": 20,
             "status": 40,
             "job_description": 12000,
-            "resume_context": 8000,
+            "resume_context": MAX_RESUME_CHARS,
             "resume_id": 80,
             "resume_name": 120,
             "transcript": 32000,
@@ -561,6 +813,9 @@ class InterviewStore:
     def _summary(self, record: Dict[str, Any]) -> Dict[str, Any]:
         review = record.get("review") or {}
         actions = review.get("action_plan") or []
+        # The home page can preview a real question without fetching entire transcripts.
+        question = next((q.get("question") for q in review.get("questions") or []
+                         if isinstance(q, dict) and q.get("question") and q.get("evidence_source")), "")
         return {
             "id": record["id"],
             "company": record.get("company", "未命名公司"),
@@ -569,8 +824,12 @@ class InterviewStore:
             "date": record.get("date", ""),
             "status": record.get("status", "待复盘"),
             "outcome": record.get("outcome", ""),
+            "application_id": application_id(record),
+            "resume_id": record.get("resume_id", ""),
             "has_review": bool(record.get("review")),
             "review_stale": bool(record.get("review_stale")),
+            "needs_review_evidence": review_needs_evidence(record),
+            "preview_question": "" if record.get("review_stale") or record.get("transcript_cleared") else question,
             "action_count": len(actions),
             "open_actions": len([action for action in actions if not action.get("done")]),
             "resume_name": record.get("resume_name", ""),

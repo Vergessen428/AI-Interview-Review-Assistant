@@ -57,9 +57,9 @@
       </section>
 
       <section class="view" id="growth-view">
-        <section class="view-header"><div><p class="eyebrow">LONG-TERM MEMORY</p><h3>阶段成长报告</h3><p>只基于已生成复盘的面试记录。单场证据与跨场趋势分开呈现，避免把猜测当结论；结果反馈是自报训练信号，不是招聘预测。</p></div><button class="primary-button" id="generate-growth" type="button">查看演示报告</button></section>
+        <section class="view-header"><div><p class="eyebrow">LONG-TERM MEMORY</p><h3>阶段成长报告</h3><p>只基于已生成复盘的面试记录。单场证据与跨场趋势分开呈现，避免把猜测当结论；结果反馈是自报训练信号，不是招聘预测。</p></div><button class="primary-button" id="generate-growth" type="button" disabled aria-describedby="growth-empty">生成完整报告</button></section>
         <section class="memory-grid"><div class="panel"><p class="eyebrow">MEMORY SNAPSHOT</p><div id="memory-summary" class="memory-summary"></div></div><div class="panel"><p class="eyebrow">PM COACHING SKILLS</p><div id="skill-list" class="skill-list"></div></div></section>
-        <section class="panel growth-report"><div class="panel-heading"><div><p class="eyebrow">CROSS-STAGE REVIEW</p><h3>报告</h3></div><span class="review-state" id="growth-state">等待数据</span></div><div id="growth-empty" class="review-empty compact" hidden><div class="empty-mark">+</div><p>完成至少一场面试复盘后，在这里生成跨阶段分析。</p></div><div id="growth-content" hidden></div></section>
+        <section class="panel growth-report"><div class="panel-heading"><div><p class="eyebrow">CROSS-STAGE REVIEW</p><h3>报告</h3></div><span class="review-state" id="growth-state">等待数据</span></div><div id="growth-empty" class="review-empty compact"><div class="empty-mark">+</div><p>完成两场有材料依据的面试复盘后，可以比较回答的变化。</p></div><div id="growth-content" hidden></div></section>
         <section class="panel data-controls"><div class="panel-heading"><div><p class="eyebrow">LOCAL DATA LIFECYCLE</p><h3>数据管理</h3></div><span class="save-state" id="data-state">静态演示</span></div><p class="subtle">静态版不读取或保存本地真实数据；下面的按钮只展示完整版入口。</p><div class="data-actions"><button class="secondary-button compact-button" id="export-data" type="button">导出 JSON</button><button class="secondary-button compact-button" id="create-backup" type="button">创建本地备份</button><select id="backup-select" disabled><option value="">静态演示无备份</option></select><button class="secondary-button compact-button" id="restore-backup" type="button">恢复备份</button><button class="text-button" id="clear-transcripts" type="button">清除历史转写</button><button class="text-button" id="clear-research" type="button">清除面经正文</button><label class="retention-field"><span>保留天数</span><input id="retention-days" type="number" value="180" disabled /></label><button class="secondary-button compact-button" id="retention-preview" type="button">预览保留策略</button><button class="text-button" id="retention-apply" type="button">执行保留策略</button></div></section>
       </section>
 
@@ -70,6 +70,7 @@
     </main>
   </div>
   <div class="toast" id="toast" role="status" hidden></div>
+  <script src="/sample_review.js"></script>
   <script src="/demo_data.js"></script>
   <script src="/app.js"></script>
 </body>

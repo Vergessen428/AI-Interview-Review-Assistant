@@ -18,10 +18,11 @@
    - Visibility：**Public**
    - Create。
 3. 上传文件：进 Space → **Files** → **Add file → Upload files**，把 `static_demo/` 里的
-   **5 个文件**传到 Space 根目录：
+   **6 个文件**传到 Space 根目录：
    - `index.html`
    - `app.js`
    - `demo_data.js`
+   - `sample_review.js`（由仓库根目录运行 `python3 scripts/export_static_sample.py` 生成）
    - `styles.css`
    - `README.md`（它顶部的 `sdk: static` frontmatter 是 HF 识别所必需）
 

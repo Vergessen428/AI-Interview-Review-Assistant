@@ -47,7 +47,7 @@ def main():
     base_url = f"http://127.0.0.1:{server.server_port}"
     try:
         checks = {}
-        for path in ("/", "/styles.css", "/demo_data.js", "/app.js"):
+        for path in ("/", "/styles.css", "/sample_review.js", "/demo_data.js", "/app.js"):
             content_type, body = fetch(base_url, path)
             if not body:
                 raise AssertionError(f"{path}: empty response")
@@ -56,6 +56,8 @@ def main():
         html = index.decode("utf-8")
         if "/demo_data.js" not in html or "/app.js" not in html:
             raise AssertionError("index.html does not load the demo data and app scripts")
+        if html.index("/sample_review.js") > html.index("/demo_data.js"):
+            raise AssertionError("sample_review.js must load before demo_data.js")
         if html.index("/demo_data.js") > html.index("/app.js"):
             raise AssertionError("demo_data.js must load before app.js")
         _, missing = fetch(base_url, "/does-not-exist", expected_status=404)

@@ -1,7 +1,11 @@
 """Source-level smoke checks for the static demo and browser wiring."""
 
 from html.parser import HTMLParser
+import json
+
+from scripts.export_static_sample import static_fixture
 import os
+import re
 import unittest
 
 
@@ -34,7 +38,7 @@ class StaticDemoSmokeTests(unittest.TestCase):
         parser.feed(html)
         self.assertEqual(
             set(parser.assets),
-            {"/styles.css", "/demo_data.js", "/app.js"},
+            {"/styles.css", "/sample_review.js", "/demo_data.js", "/app.js"},
         )
         for asset in parser.assets:
             self.assertTrue(asset.startswith("/"), asset)
@@ -75,9 +79,9 @@ class StaticDemoSmokeTests(unittest.TestCase):
         self.assertIn('<script src="/app.js"></script>', html)
         self.assertLess(html.index("/demo_data.js"), html.index("/app.js"))
         self.assertIn("AUTUMN_DEMO_DATA", read("static_demo", "demo_data.js"))
-        self.assertIn("skill_diagnosis", read("static_demo", "demo_data.js"))
-        self.assertIn("validation_summary", read("static_demo", "demo_data.js"))
-        self.assertIn("renderStaticValidationReport", read("static_demo", "app.js"))
+        self.assertLess(html.index("/sample_review.js"), html.index("/demo_data.js"))
+        self.assertIn("window.AUTUMN_SAMPLE_REVIEW", read("static_demo", "demo_data.js"))
+        self.assertIn("insufficient_reviews", read("static_demo", "app.js"))
         self.assertIn("validation-hint", html)
         self.assertNotIn("const review = {", read("static_demo", "app.js"))
 
@@ -103,9 +107,19 @@ class StaticDemoSmokeTests(unittest.TestCase):
     def test_review_input_is_single_transcript_surface_and_no_redaction_toggle(self):
         for folder in ("app", "static_demo"):
             html = read(folder, "web", "index.html") if folder == "app" else read(folder, "index.html")
-            self.assertIn("可直接补充复盘", html)
+            fields = re.findall(r'<textarea\b[^>]*\bname="transcript"[^>]*>', html)
+            self.assertEqual(len(fields), 1, folder)
+            self.assertNotRegex(fields[0], r'\s(?:readonly|disabled)\b')
+            self.assertRegex(html, r'<input\b(?=[^>]*\bid="transcript-file")(?=[^>]*\btype="file")[^>]*>')
+            if folder == "app":
+                for pane, target in (("material", "interview-form"), ("report", "review-panel")):
+                    self.assertRegex(html, rf'<button\b(?=[^>]*data-review-pane="{pane}")(?=[^>]*aria-controls="{target}")[^>]*>')
+                    self.assertIn(f'id="{target}"', html)
             self.assertNotIn('id="redact-company"', html)
-            self.assertNotIn('name="personal_notes"', html)
+            if folder == "app":
+                self.assertRegex(html, r'<label\b[^>]*id="historical-notes"[^>]*hidden[^>]*>.*?name="personal_notes"')
+            else:
+                self.assertNotIn('name="personal_notes"', html)
 
     def test_dynamic_jd_flow_passes_analysis_and_auto_ingests_sources(self):
         app = read("app", "web", "app.js")
@@ -134,43 +148,22 @@ class StaticDemoSmokeTests(unittest.TestCase):
 
     def test_demo_review_has_all_six_skills_and_calibrated_summary(self):
         data = read("static_demo", "demo_data.js")
-        skill_dimensions = {
-            "product_sense": ("user_problem", "goal_definition", "tradeoff", "prioritization"),
-            "story_ownership": ("scope", "decision", "collaboration", "result_learning"),
-            "metrics_experiment": ("definition", "decomposition", "attribution", "experiment_quantify"),
-            "execution_collaboration": ("planning", "alignment", "resource_tradeoff", "closure"),
-            "structured_communication": ("structure", "directness", "precision", "probe_response"),
-            "business_context": ("jd_link", "user_business", "market_context", "role_fit"),
-        }
-        for skill_id, dimension_ids in skill_dimensions.items():
-            self.assertIn(f'skill_id: "{skill_id}"', data)
-            for dimension_id in dimension_ids:
-                self.assertIn(f'id: "{dimension_id}"', data)
-        self.assertIn("coach_score: 60", data)
-        self.assertIn("evidence_coverage: 0.63", data)
-        self.assertIn("scored_by", data)
-        self.assertIn("outcome_signal", data)
-        self.assertIn('outcome_source: "self_reported"', data)
-        self.assertIn("outcome_source: data.outcome ? 'self_reported' : ''", read("static_demo", "app.js"))
-        self.assertIn('evidence_quality: "verified"', data)
-        self.assertIn('skills: ["metrics_experiment", "structured_communication"]', data)
-        self.assertIn('skill_id: "business_context", skill_name: "业务与岗位理解", score: null, exact_score: null', data)
-        self.assertIn('memory_version: "1.4"', data)
-        self.assertIn('algorithm_version: "growth-memory-1.4"', data)
+        asset = read("static_demo", "sample_review.js")
+        _, payload = asset.split("window.AUTUMN_SAMPLE_REVIEW = ", 1)
+        exported = json.loads(payload.rstrip().removesuffix(";"))
+        self.assertEqual(exported, static_fixture(), "Refresh the static export when its source changes.")
+        record, memory = exported["interview"], exported["memory"]
+        self.assertEqual([entry["interview_id"] for entry in memory["audit"]["inputs"]], [record["id"]])
+        self.assertEqual((memory["scope"], memory["reviewed_interviews"], memory["stage"]), ("practice", 1, "cold_start"))
+        self.assertTrue(all(v["status"] == "pending" for v in memory["recent_validations"]))
+        self.assertFalse(any(item["status"] == "recurring" for item in memory["recurring_gaps"]))
+        self.assertTrue(all(item["source_interview_id"] == record["id"] for item in record["review"]["action_plan"]))
         self.assertIn("question_leads", data)
         self.assertIn("search_meta", data)
         self.assertIn("relevance_breakdown", data)
         self.assertIn('provenance_status: "manual_check_required"', data)
         self.assertIn("静态演示不联网", data)
         self.assertIn("这是静态 Demo", data)
-        self.assertIn("action_key", data)
-        self.assertIn("source_skill_ids", data)
-        self.assertIn("source_gap_ids", data)
-        self.assertIn("source_interview_id", data)
-        self.assertIn("jd_profile", data)
-        self.assertIn("jd_coverage", data)
-        self.assertIn("validation_summary", data)
-        self.assertIn("validation:", data)
         self.assertIn("primary-action", read("static_demo", "app.js"))
 
     def test_search_controls_explain_preview_vs_agent_ingest(self):

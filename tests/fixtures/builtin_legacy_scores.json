@@ -1,0 +1,175 @@
+{
+  "scored_by": {"provider": "demo_fixture", "model": "static-sample", "prompt_version": "2.2", "rubric_version": "pm-rubric-2.0", "scored_at": "2026-09-18T10:00:00+00:00"},
+  "score_summary": {"coach_score": 60, "score_scale": 100, "strongest_skill": "story_ownership", "priority_skills": ["metrics_experiment"], "training_band": "证据不足"},
+  "review_quality": {"transcript_chars": 208, "answered_questions": 1, "evidence_coverage": 0.0, "confidence": "low", "data_quality": "部分能力缺少可核对的原文证据，分数应作为训练信号使用。"},
+  "skill_diagnosis": [
+    {
+      "skill_id": "product_sense",
+      "skill_name": "产品判断",
+      "score": null,
+      "exact_score": null,
+      "confidence": "low",
+      "evidence_coverage": 0.0,
+      "anchor_match": null,
+      "score_rationale": "",
+      "evidence_profile": {"specificity": 0, "ownership": 0, "causality": 0, "result_quality": 0, "reflection": 0, "probe_resilience": 0},
+      "evidence_quality_score": 0.0,
+      "evidence": "（无转写原文可佐证）",
+      "diagnosis": "本次转写没有覆盖该能力，暂不评分。",
+      "strengths": [],
+      "dimensions": [
+        {"id": "user_problem", "label": "用户问题", "weight": 30, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "goal_definition", "label": "目标定义", "weight": 20, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "tradeoff", "label": "方案取舍", "weight": 30, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "prioritization", "label": "优先级判断", "weight": 20, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"}
+      ],
+      "gaps": [],
+      "next_practice": "{'action': '补充一个与该能力相关的项目例子。'}",
+      "practice_plan": {"action": "{'action': '补充一个与该能力相关的项目例子。'}", "prompt": "", "success_criteria": [], "follow_up_question": ""}
+    },
+    {
+      "skill_id": "story_ownership",
+      "skill_name": "项目主导力",
+      "score": 4,
+      "exact_score": 4.0,
+      "confidence": "low",
+      "evidence_coverage": 0.0,
+      "anchor_match": 4,
+      "score_rationale": "接近锚点 5：有清晰的个人决策，但结果量化欠缺。",
+      "evidence_profile": {"specificity": 0, "ownership": 0, "causality": 0, "result_quality": 0, "reflection": 0, "probe_resilience": 0},
+      "evidence_quality_score": 0.0,
+      "evidence": "我把需求拆成两期，先上线报名提醒。",
+      "diagnosis": "有清晰的个人决策和取舍。",
+      "strengths": [],
+      "dimensions": [
+        {"id": "scope", "label": "职责边界", "weight": 30, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "decision", "label": "关键决策", "weight": 30, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "collaboration", "label": "协作推进", "weight": 15, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "result_learning", "label": "结果复盘", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"}
+      ],
+      "gaps": [],
+      "next_practice": "补上决策带来的量化结果。",
+      "practice_plan": {"action": "补上决策带来的量化结果。", "prompt": "", "success_criteria": [], "follow_up_question": ""}
+    },
+    {
+      "skill_id": "metrics_experiment",
+      "skill_name": "指标与实验",
+      "score": 2,
+      "exact_score": 2.0,
+      "confidence": "low",
+      "evidence_coverage": 0.0,
+      "anchor_match": 2,
+      "score_rationale": "命中锚点 3 以下：能说出 DAU 但讲不清口径与归因。",
+      "evidence_profile": {"specificity": 0, "ownership": 0, "causality": 0, "result_quality": 0, "reflection": 0, "probe_resilience": 0},
+      "evidence_quality_score": 0.0,
+      "evidence": "大意是用户多了报名就会多。",
+      "diagnosis": "把相关当因果，缺少归因意识。",
+      "strengths": [],
+      "dimensions": [
+        {"id": "definition", "label": "指标定义", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "decomposition", "label": "指标拆解", "weight": 20, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "attribution", "label": "归因意识", "weight": 30, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "experiment_quantify", "label": "实验与量化", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"}
+      ],
+      "gaps": [],
+      "next_practice": "练习拆解一个指标到可验证的因果链。",
+      "practice_plan": {"action": "练习拆解一个指标到可验证的因果链。", "prompt": "", "success_criteria": [], "follow_up_question": ""}
+    },
+    {
+      "skill_id": "execution_collaboration",
+      "skill_name": "推进与协作",
+      "score": null,
+      "exact_score": null,
+      "confidence": "low",
+      "evidence_coverage": 0.0,
+      "anchor_match": null,
+      "score_rationale": "",
+      "evidence_profile": {"specificity": 0, "ownership": 0, "causality": 0, "result_quality": 0, "reflection": 0, "probe_resilience": 0},
+      "evidence_quality_score": 0.0,
+      "evidence": "（无转写原文可佐证）",
+      "diagnosis": "本次转写没有覆盖该能力，暂不评分。",
+      "strengths": [],
+      "dimensions": [
+        {"id": "planning", "label": "计划与风险", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "alignment", "label": "跨团队对齐", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "resource_tradeoff", "label": "资源取舍", "weight": 20, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "closure", "label": "落地闭环", "weight": 30, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"}
+      ],
+      "gaps": [],
+      "next_practice": "{'action': '补充一个与该能力相关的项目例子。'}",
+      "practice_plan": {"action": "{'action': '补充一个与该能力相关的项目例子。'}", "prompt": "", "success_criteria": [], "follow_up_question": ""}
+    },
+    {
+      "skill_id": "structured_communication",
+      "skill_name": "结构化表达",
+      "score": null,
+      "exact_score": null,
+      "confidence": "low",
+      "evidence_coverage": 0.0,
+      "anchor_match": null,
+      "score_rationale": "",
+      "evidence_profile": {"specificity": 0, "ownership": 0, "causality": 0, "result_quality": 0, "reflection": 0, "probe_resilience": 0},
+      "evidence_quality_score": 0.0,
+      "evidence": "（无转写原文可佐证）",
+      "diagnosis": "本次转写没有覆盖该能力，暂不评分。",
+      "strengths": [],
+      "dimensions": [
+        {"id": "structure", "label": "表达结构", "weight": 30, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "directness", "label": "结论先行", "weight": 20, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "precision", "label": "信息精确度", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "probe_response", "label": "追问应对", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"}
+      ],
+      "gaps": [],
+      "next_practice": "{'action': '补充一个与该能力相关的项目例子。'}",
+      "practice_plan": {"action": "{'action': '补充一个与该能力相关的项目例子。'}", "prompt": "", "success_criteria": [], "follow_up_question": ""}
+    },
+    {
+      "skill_id": "business_context",
+      "skill_name": "业务与岗位理解",
+      "score": null,
+      "exact_score": null,
+      "confidence": "low",
+      "evidence_coverage": 0.0,
+      "anchor_match": null,
+      "score_rationale": "",
+      "evidence_profile": {"specificity": 0, "ownership": 0, "causality": 0, "result_quality": 0, "reflection": 0, "probe_resilience": 0},
+      "evidence_quality_score": 0.0,
+      "evidence": "（无转写原文可佐证）",
+      "diagnosis": "本次转写没有覆盖该能力，暂不评分。",
+      "strengths": [],
+      "dimensions": [
+        {"id": "jd_link", "label": "JD 连接", "weight": 30, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "user_business", "label": "用户与业务", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "market_context", "label": "市场语境", "weight": 20, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"},
+        {"id": "role_fit", "label": "岗位适配", "weight": 25, "score": null, "status": "missing", "evidence": "（无转写原文可佐证）", "rationale": "本次记录没有提供该子维度的可核对证据。"}
+      ],
+      "gaps": [],
+      "next_practice": "{'action': '补充一个与该能力相关的项目例子。'}",
+      "practice_plan": {"action": "{'action': '补充一个与该能力相关的项目例子。'}", "prompt": "", "success_criteria": [], "follow_up_question": ""}
+    }
+  ],
+  "jd_coverage": [],
+  "summary": "整体表达清楚，但对指标的定义和归因偏弱：能说出看 DAU 和报名人数，却没讲清为什么选这两个指标、如何归因。项目主导力有亮点（主动把需求拆成两期），但结果量化模糊。",
+  "strengths": [
+    {
+      "title": "主动做取舍",
+      "evidence": "我把需求拆成两期，先上线报名提醒。",
+      "why_it_worked": "在资源约束下给出了可落地的优先级方案，体现项目主导力。"
+    }
+  ],
+  "gaps": [
+    {
+      "title": "指标定义与归因偏弱",
+      "canonical_gap_id": "metrics_experiment__attribution",
+      "evidence": "大意是用户多了报名就会多。",
+      "improvement": "先定义北极星指标与护栏指标，再讲清 DAU 与报名之间的因果假设和验证方式。"
+    },
+    {
+      "title": "结果缺乏量化",
+      "canonical_gap_id": "metrics_experiment__quantify",
+      "evidence": "但具体数值记不清了。",
+      "improvement": "复盘时补齐关键数字（提升幅度、样本、周期），用结构化结果收尾。"
+    }
+  ],
+  "follow_up": "下一场面试前，准备一个能讲清指标定义、归因和量化结果的完整项目故事。"
+}
