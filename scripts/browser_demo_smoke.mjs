@@ -5,15 +5,9 @@ const baseUrl = process.env.STATIC_DEMO_URL || "http://127.0.0.1:8766/";
 const browser = await chromium.launch({ headless: true });
 const checks = {};
 
-async function visibleText(page, selector) {
-  return page.locator(selector).innerText();
-}
-
 async function mustContain(page, selector, value) {
-  const text = await visibleText(page, selector);
-  if (!text.includes(value)) {
-    throw new Error(`${selector} does not contain ${JSON.stringify(value)}`);
-  }
+  // A visible panel may still show the previous request while the new data loads.
+  await page.locator(selector).filter({ hasText: value }).waitFor({ state: "visible" });
 }
 
 try {
@@ -23,8 +17,26 @@ try {
   await desktop.locator("#load-demo").click();
   await mustContain(desktop, "body", "产品判断");
   await mustContain(desktop, "body", "业务与岗位理解");
-  await mustContain(desktop, "body", "60/100");
+  const expectedScore = await desktop.evaluate(() => window.AUTUMN_SAMPLE_REVIEW.interview.review.score_summary.coach_score);
+  await mustContain(desktop, ".score-summary", `${expectedScore}/100`);
+  const execution = desktop.locator(".skill-score").filter({ has: desktop.getByText("推进与协作", { exact: true }) });
+  await execution.locator(".score-basis > summary").click();
+  const tradeoff = execution.locator(".dimension-row").filter({ hasText: "资源取舍" });
+  await tradeoff.locator(".score-source > summary").click();
+  await mustContain(desktop, ".score-source[open] p", "运营想多做活动入口、开发觉得时间不够");
+  await mustContain(desktop, ".dimension-row", "缺少双方确认范围的过程");
   checks.review = true;
+
+  await desktop.locator('[data-view="growth-view"]').click();
+  await mustContain(desktop, '#growth-empty', '还需 1 场');
+  const reportStatus = await desktop.evaluate(async () => {
+    const response = await fetch('/api/growth-report', {method:'POST'});
+    return [response.status, (await response.json()).code];
+  });
+  if (reportStatus.join() !== '400,insufficient_reviews') throw Error('Single-round report gate failed');
+  await desktop.locator('#memory-summary .memory-source').click();
+  await mustContain(desktop, '#review-content', '推进与协作');
+  checks.growthSources = true;
 
   await desktop.locator('[data-view="research-view"]').click();
   await desktop.locator("#discover-platform").selectOption("xiaohongshu");
@@ -43,6 +55,7 @@ try {
 
   await desktop.locator('[data-view="review-view"]').click();
   await desktop.locator("#note-questions").click();
+  await desktop.locator("#note-questions-panel .note-question").first().waitFor({ state: "visible" });
   const questionCount = await desktop.locator("#note-questions-panel .note-question").count();
   if (questionCount < 1) throw new Error("JD-to-question handoff produced no questions");
   await mustContain(desktop, "#note-questions-panel", "公开线索");

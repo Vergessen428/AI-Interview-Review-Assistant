@@ -8,6 +8,8 @@ the modules that talk to Gemini's native Files and Search APIs directly.
 import json
 import os
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -60,6 +62,13 @@ class OpenAICompatibleModelClient(ModelClient):
         return str(content).strip()
 
 
+class GeminiLocationError(RuntimeError):
+    """A confirmed location restriction, with a fixed message safe for the UI."""
+
+    def __init__(self):
+        super().__init__("Gemini 未向当前请求所在地区提供这项服务。")
+
+
 class GeminiModelClient(OpenAICompatibleModelClient):
     """Gemini through Google's OpenAI-compatible endpoint."""
 
@@ -73,6 +82,25 @@ class GeminiModelClient(OpenAICompatibleModelClient):
             model=os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"),
             required_key_name="GEMINI_API_KEY",
         )
+
+    def complete(self, prompt: str) -> str:
+        try:
+            return super().complete(prompt)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400 or urllib.parse.urlsplit(exc.geturl()).hostname != "generativelanguage.googleapis.com":
+                raise
+            try:
+                body = json.loads(exc.read(16385))
+            except (ValueError, OSError):
+                body = None
+            if isinstance(body, list) and len(body) == 1:
+                body = body[0]
+            error = body.get("error") if isinstance(body, dict) else None
+            if (isinstance(error, dict) and error.get("status") == "FAILED_PRECONDITION"
+                    and str(error.get("message", "")).strip().lower().rstrip(".")
+                    in {"user location is not supported", "user location is not supported for the api use"}):
+                raise GeminiLocationError() from exc
+            raise
 
 
 class FailoverModelClient(ModelClient):

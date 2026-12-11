@@ -11,6 +11,11 @@ from typing import Any, Dict, List, Optional
 from .local_store import read_json_value
 
 
+def scoped_gap_key(gap_key, scope):
+    # Unprefixed keys are the existing user's personal labels.
+    return "practice/" + gap_key if scope == "practice" else gap_key
+
+
 class MemoryOverrideStore:
     """Keep label edits separate from model output and interview evidence."""
 
@@ -24,6 +29,15 @@ class MemoryOverrideStore:
         with self._lock:
             data = self._read()
         return {str(key): copy.deepcopy(value) for key, value in data.items() if isinstance(value, dict)}
+
+    def for_scope(self, scope):
+        return {key.removeprefix("practice/"): {**value, "gap_key": key.removeprefix("practice/")}
+                for key, value in self.list().items() if key.startswith("practice/") == (scope == "practice")}
+
+    def events_for_scope(self, scope, limit=20):
+        return [{**event, "gap_key": str(event.get("gap_key", "")).removeprefix("practice/")}
+                for event in self.events(500)
+                if str(event.get("gap_key", "")).startswith("practice/") == (scope == "practice")][:limit]
 
     def upsert(self, gap_key: str, title: str = "", ignored: bool = False) -> Dict[str, Any]:
         gap_key = str(gap_key or "").strip()[:180]

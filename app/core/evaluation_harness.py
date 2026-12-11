@@ -174,7 +174,7 @@ def _check_gold_output(case: Dict[str, Any], output: Dict[str, Any]) -> Dict[str
     max_confidence = str(gold.get("max_review_confidence", "")).strip()
     if max_confidence and _CONFIDENCE_RANK.get(metrics["review_confidence"], 0) > _CONFIDENCE_RANK.get(max_confidence, 0):
         issues.append("confidence_overstated")
-    if "max_coach_score" in gold and metrics["coach_score"] > int(gold["max_coach_score"]):
+    if "max_coach_score" in gold and metrics["coach_score"] is not None and metrics["coach_score"] > int(gold["max_coach_score"]):
         issues.append("coach_score_overstated")
     if gold.get("require_scored_by"):
         scored_by = metrics["scored_by"]
@@ -185,7 +185,9 @@ def _check_gold_output(case: Dict[str, Any], output: Dict[str, Any]) -> Dict[str
     expected_pass = bool(output.get("expected_pass", True))
     return {
         "label": str(output.get("label", "unnamed")),
-        "passed": actual_pass == expected_pass,
+        "passed": actual_pass == expected_pass and (
+            "expected_issues" not in output or set(issues) == set(output["expected_issues"])
+        ),
         "actual_pass": actual_pass,
         "expected_pass": expected_pass,
         "issues": sorted(set(issues)),
@@ -196,7 +198,11 @@ def _check_gold_output(case: Dict[str, Any], output: Dict[str, Any]) -> Dict[str
 def _compare_gold_outputs(case: Dict[str, Any], outputs: List[Dict[str, Any]]) -> Dict[str, Any]:
     gold = case.get("gold") if isinstance(case.get("gold"), dict) else {}
     labels = [str(value) for value in gold.get("comparable_labels", [])]
-    selected = [item for item in outputs if item.get("label") in labels and item.get("actual_pass")]
+    # A known question attribution error leaves all numeric score gates in force.
+    selected = [
+        item for item in outputs if item.get("label") in labels
+        and (item["actual_pass"] or (item["passed"] and item["issues"] == ["follow_up_evidence"]))
+    ]
     drifts: Dict[str, int] = {}
     for left, right in combinations(selected, 2):
         left_scores = left.get("metrics", {}).get("score_by_skill", {})

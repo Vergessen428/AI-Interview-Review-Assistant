@@ -53,6 +53,10 @@
 对于相同的来源 ID 或行动文本，`action_key` 必须确定性生成。重新生成复盘时，数据存储会保留已有的行动 ID、训练尝试、验收状态、备注和完成时间，同时允许新的诊断文本替换旧文本。旧记录如果没有 action key，则使用有长度上限的文本签名作为迁移兜底。
 这样可以避免模型重跑破坏 `diagnosis -> practice -> validation` 训练链路。
 
+单场训练总分由已评分能力的加权维度结果计算。所有能力都缺少可计分证据时，`score_summary.coach_score` 为 `null`。证据覆盖和置信度单独保留。已核对的维度、能力和 JD 对照带有 `evidence_source`，记录从 1 开始的原稿行号、说话人及原句。手写记录没有说话人时，来源标为 `note`。
+
+JD 对照按本场岗位原文的句子或行排列。`requirement_id` 对应本场 JD 的编号。缺少职责对照或候选人依据时，保留该职责并标为 `unverified`。
+
 服务端按目录顺序输出六项受控 PM 能力。未覆盖的能力或子维度会得到 `score: null`、能力层 `exact_score: null`、`status: "missing"` 和明确的低置信度说明；缺失子维度的模型分数会被丢弃，不能静默转换为 1 分。V2 能力层分数不能替代缺失的加权子维度计算。没有子维度的旧记录仍可读取，并保留历史能力分以兼容旧数据，但会标记为旧来源，不能被当成新证据直接比较。
 
 每个 `action_plan` 还带有 `training_progress` 和 `attempts`。一次训练尝试包含有边界的 `phase`（`pre_test`、`rewrite` 或 `post_test`）、用户回答、可选自评、验收标准和备注。本地存储强制执行 `pre_test -> rewrite -> post_test` 顺序；没有 `post_test` 时，API 拒绝将行动标记为 `passed`。这些记录是训练证据，不是招聘分数。

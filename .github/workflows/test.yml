@@ -26,7 +26,7 @@ jobs:
         run: python scripts/resilience_drill.py
 
   browser-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -53,6 +53,15 @@ jobs:
           exit 1
       - name: Run browser interaction smoke
         run: node scripts/browser_demo_smoke.mjs
+      - name: Exercise local navigation and the material editor
+        run: |
+          export APP_DATA_DIR="$(mktemp -d)" APP_DEMO_MODE=0 MATERIAL_TEST_URL=http://127.0.0.1:8768
+          # Each fresh browser session reads the workbench APIs during startup.
+          export APP_RATE_LIMIT_PER_MINUTE=480
+          python app/web_app.py --host 127.0.0.1 --port 8768 &
+          trap 'kill "$!" || true' EXIT
+          curl --retry 10 --retry-connrefused --silent --output /dev/null "$MATERIAL_TEST_URL/"
+          node scripts/browser_material_smoke.cjs
       - name: Upload browser smoke artifacts
         if: always()
         uses: actions/upload-artifact@v4

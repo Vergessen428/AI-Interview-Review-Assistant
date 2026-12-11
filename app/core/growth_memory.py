@@ -1,22 +1,33 @@
 """Deterministic, compact long-term memory for the PM interview coach.
 
 All aggregation here is plain, reproducible Python (no model calls): recurring
-weaknesses are counted by a controlled tag, skill trends compare the latest
-score against the mean of earlier ones, and stage gates the cold-start guidance.
+weaknesses are counted by a controlled tag, score comparisons use shared
+rubric dimensions, and stage gates the cold-start guidance.
 """
 
+import hashlib
+import json
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
-import re
 from typing import Any, Dict, List
 
-from .pm_skills import PM_SKILL_DIMENSIONS, derive_role_family, gap_tag_ids
+from .action_validation import action_target, checked_observation, interview_day, practice_material, question_index
+from .coaching_evidence import practice_view
+from .conversion_formula import CONVERSION_OPENING, PER_VISIT, USER_OVER_VIEWS
+from .round_changes import interview_changes
+from .demo_interview import distinct_interviews
+from .growth_comparison import is_only_measurement_limit
+from .review_identity import has_current_review, review_needs_evidence
+from .question_evidence import first_answer_source, performance_quote_locator, question_text, transcript_turns
+from .pm_skills import PM_SKILLS, PM_SKILL_DIMENSIONS, gap_tag_ids
+from .score_evidence import compare_dimensions, dimension_observations
 
 
-# Trend: latest score vs. mean of earlier scores. A move of at least this many
-# points (on the 1-5 scale) counts as improving / declining; otherwise stable.
+_ALGORITHM_VERSION = "growth-memory-1.7.0"
+
+# Minimum difference on the shared rubric dimensions of the last two observations.
 _TREND_DELTA = 0.5
-_VALIDATION_DELTA = 0.5
 
 # Stage gates, based on how many interviews have been reviewed.
 _STAGE_EMERGING_MIN = 2
@@ -28,182 +39,149 @@ _OUTCOME_STABLE_MIN = 6
 _OUTCOME_GROUP_MIN = 2
 
 
-def _normalise_match_text(value: Any) -> str:
-    return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", str(value or "").lower())
-
-
-def _review_score(skill: Dict[str, Any]) -> float:
-    for key in ("exact_score", "score"):
-        try:
-            value = float(skill.get(key))
-        except (TypeError, ValueError):
-            continue
-        if 1 <= value <= 5:
-            return value
-    return None
-
-
-def _verified_skill_evidence(skill: Dict[str, Any]) -> str:
-    evidence = str(skill.get("evidence", "")).strip()
-    if evidence and not evidence.startswith("（无转写原文"):
-        return evidence[:500]
-    for dimension in skill.get("dimensions") if isinstance(skill.get("dimensions"), list) else []:
-        if not isinstance(dimension, dict):
-            continue
-        status = str(dimension.get("status", "")).strip()
-        evidence = str(dimension.get("evidence", "")).strip()
-        if status in {"observed", "contradicted"} and evidence and not evidence.startswith("（无转写原文"):
-            return evidence[:500]
-    return ""
-
-
-def _review_gap_ids(review: Dict[str, Any]) -> set:
-    ids = set()
-    for gap in review.get("gaps") if isinstance(review.get("gaps"), list) else []:
+def _validation_sources(record):
+    review = record["review"]
+    turns = transcript_turns(record.get("transcript"))
+    gaps = {}
+    for gap in review.get("gaps") or []:
         if isinstance(gap, dict):
-            value = str(gap.get("canonical_gap_id", "") or gap.get("gap_id", "")).strip()
-            if value:
-                ids.add(value)
-    for skill in review.get("skill_diagnosis") if isinstance(review.get("skill_diagnosis"), list) else []:
-        if not isinstance(skill, dict):
+            ref = _gap_source(record, gap, turns)
+            tag = gap.get("canonical_gap_id") or gap.get("gap_id")
+            if tag and ref["evidence"]:
+                gaps[(tag, ref["evidence"])] = (gap, ref)
+    questions = question_index(record.get("transcript"), review)
+    checks = {}
+    for row in review.get("action_checks") or []:
+        if not isinstance(row, dict) or not isinstance(row.get("target_key"), str):
             continue
-        for gap in skill.get("gaps") if isinstance(skill.get("gaps"), list) else []:
-            if isinstance(gap, dict) and str(gap.get("gap_id", "")).strip():
-                ids.add(str(gap["gap_id"]).strip())
-    return ids
+        ref = row.get("source") or {}
+        citation = "[L%s] %s" % (ref.get("line"), row.get("evidence")) if isinstance(ref, dict) else ""
+        checked = checked_observation({**row, "evidence": citation}, questions)
+        if checked:
+            key = checked["target_key"]
+            checks[key] = None if key in checks else checked
+    return questions, gaps, checks
 
 
-def _compatible_interview(source: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
-    source_profile = source.get("jd_profile") if isinstance(source.get("jd_profile"), dict) else {}
-    candidate_profile = candidate.get("jd_profile") if isinstance(candidate.get("jd_profile"), dict) else {}
-    source_family = str(source_profile.get("role_family", "") or derive_role_family(source.get("role", ""), source.get("jd_analysis"))).strip()
-    candidate_family = str(candidate_profile.get("role_family", "") or derive_role_family(candidate.get("role", ""), candidate.get("jd_analysis"))).strip()
-    if not source_family or not candidate_family or source_family != candidate_family:
-        return False
-    return (
-        _normalise_match_text(source.get("company"))
-        and _normalise_match_text(source.get("company")) == _normalise_match_text(candidate.get("company"))
-    ) or (
-        _normalise_match_text(source.get("role"))
-        and _normalise_match_text(source.get("role")) == _normalise_match_text(candidate.get("role"))
-    )
+def _validation_for_action(source, action, later, indices):
+    base = {
+        "status": "pending", "interview_id": "", "source_skill_id": "", "delta": None,
+        "evidence": "", "source_evidence": "", "computed_at": "",
+        "match_reason": "尚未找到可核对这项具体训练的后续问答。",
+    }
+    source_questions, source_gaps, _ = indices[id(source)]
+    target = action_target(source, action, source_questions)
+    opening = question_text(action.get("source_question"))
+    if opening:
+        _, source_turns = source_questions.get(opening, ({}, []))
+        allowed_lines = {t["line"] for t in source_turns if t["role"] == "candidate"}
+        source_gaps = {key: value for key, value in source_gaps.items() if value[1]["line"] in allowed_lines}
+    gap_ids = set(practice_view(action).get("source_gap_ids") or []) - {"other"}
+    fallback = base
+    for candidate in later:  # newest first; keep looking past unrelated topics and tag-only hints
+        questions, gaps, checks = indices[id(candidate)]
+        match = checks.get(target["target_key"]) if target else None
+        if match:
+            ref = match["source"]
+            in_opening = ref["stage"] == "first_answer"
+            met = match["result"] == "demonstrated"
+            label = "首答中完成：" if in_opening and met else ("首答只完成一部分：" if in_opening else "追问后补答：")
+            return {**base, "status": "supported" if in_opening and met else "inconclusive",
+                    "interview_id": candidate["id"], "evidence": ref["quote"], "source_evidence": target["source"]["quote"],
+                    "stage": ref["stage"], "question_id": match["question_id"], "question": match["question"],
+                    "line": ref["line"], "source_line": target["source"]["line"], "match_reason": label + match["reason"]}
+        for (tag, quote), (gap, ref) in gaps.items():
+            if tag not in gap_ids:
+                continue
+            link = gap.get("same_issue_as")
+            before = source_gaps.get((tag, str((link or {}).get("evidence") or "").strip())) if isinstance(link, dict) else None
+            reason = str(link.get("reason") or "").strip() if isinstance(link, dict) else ""
+            if before and link.get("interview_id") == source.get("id") and reason and reason not in (tag, gap.get("title")):
+                earlier = before[1]
+                if ((target and earlier["line"] != target["source"]["line"]) or is_only_measurement_limit(quote)
+                        or is_only_measurement_limit(earlier["evidence"])):
+                    continue
+                return {**base, "status": "recurring", "interview_id": candidate["id"], "evidence": quote,
+                        "source_evidence": earlier["evidence"], "line": ref["line"], "source_line": earlier["line"],
+                        "match_reason": reason}
+            if fallback is base and any(key[0] == tag for key in source_gaps):
+                fallback = {**base, "status": "inconclusive", "interview_id": candidate["id"], "evidence": quote,
+                            "line": ref["line"], "match_reason": "两场都有这个缺口标签，具体原因仍需核对。"}
+        if fallback is base and target and question_text(target["question"]) in questions:
+            question, exchange = questions[question_text(target["question"])]
+            first = first_answer_source(exchange)
+            if first:
+                fallback = {**base, "status": "inconclusive", "interview_id": candidate["id"],
+                            "line": first["line"], "source_line": target["source"]["line"],
+                            "evidence": first["quote"], "source_evidence": target["source"]["quote"],
+                            "question_id": question.get("question_id", ""), "question": question["question"],
+                            "match_reason": "再次问到同一道题，尚无已核实的目标行为判断。"}
+    return fallback
 
 
-def compute_validations(records: List[Dict[str, Any]]) -> Dict[Any, Dict[str, Any]]:
-    """Compute action validation without mutating records or trusting model fields."""
-    reviewed = [item for item in records if isinstance(item, dict) and isinstance(item.get("review"), dict)]
+def compute_validations(records: List[Dict[str, Any]], indices=None) -> Dict[Any, Dict[str, Any]]:
+    """Rebuild action evidence from later rounds with a specific comparable opportunity."""
+    reviewed = sorted((r for r in distinct_interviews(records) if has_current_review(r)),
+                      key=lambda r: (str(r.get("date") or ""), str(r.get("id") or "")), reverse=True)
     result = {}
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if not any(r["review"].get("action_plan") for r in reviewed):
+        return result
+    if indices is None:
+        indices = {id(record): _validation_sources(record) for record in reviewed}
+    dates = {id(record): interview_day(record) for record in reviewed}
+    practice = {id(record): practice_material(record) for record in reviewed}
     for source in reviewed:
-        source_review = source.get("review") or {}
-        source_date = str(source.get("date", "")).strip()
-        for action in source_review.get("action_plan") if isinstance(source_review.get("action_plan"), list) else []:
-            if not isinstance(action, dict):
-                continue
-            skill_ids = [str(value).strip() for value in action.get("source_skill_ids", []) if str(value).strip() in PM_SKILL_DIMENSIONS]
-            gap_ids = {str(value).strip() for value in action.get("source_gap_ids", []) if str(value).strip()}
-            if not skill_ids:
-                inferred = [value.split("__", 1)[0] for value in gap_ids if value.split("__", 1)[0] in PM_SKILL_DIMENSIONS]
-                skill_ids = list(dict.fromkeys(inferred))
-            key = (str(source.get("id", "")), str(action.get("id", "")))
-            base = {"status": "pending", "interview_id": "", "source_skill_id": skill_ids[0] if skill_ids else "", "delta": None, "evidence": "", "match_reason": "", "computed_at": now}
-            if not skill_ids or not source_date:
-                base["match_reason"] = "缺少稳定能力来源或面试日期，暂不自动验证"
-                result[key] = base
-                continue
-            later = sorted(
-                [
-                    candidate for candidate in reviewed
-                    if str(candidate.get("date", "")).strip() > source_date
-                    and _compatible_interview(source, candidate)
-                ],
-                key=lambda item: (str(item.get("date", "")), str(item.get("updated_at", ""))),
-            )
-            if not later:
-                base["match_reason"] = "尚无同岗位族且公司或岗位相同的后续复盘"
-                result[key] = base
-                continue
-            candidate = later[0]
-            candidate_review = candidate.get("review") or {}
-            target_skill = next((skill for skill in candidate_review.get("skill_diagnosis", []) if isinstance(skill, dict) and skill.get("skill_id") == skill_ids[0]), None)
-            base["interview_id"] = str(candidate.get("id", ""))
-            base["match_reason"] = "同岗位族，且公司或归一化岗位名称一致"
-            if not isinstance(target_skill, dict):
-                base["match_reason"] = "自动找到后续面试，但验证场没有该能力的诊断记录"
-                result[key] = base
-                continue
-            evidence = _verified_skill_evidence(target_skill)
-            if not evidence:
-                base["match_reason"] = "验证场没有可核对的该能力原文证据"
-                result[key] = base
-                continue
-            base["evidence"] = evidence
-            source_skill = next((skill for skill in source_review.get("skill_diagnosis", []) if isinstance(skill, dict) and skill.get("skill_id") == skill_ids[0]), {})
-            source_score = _review_score(source_skill)
-            candidate_score = _review_score(target_skill)
-            if source_score is not None and candidate_score is not None:
-                base["delta"] = round(candidate_score - source_score, 1)
-            persisted_gaps = _review_gap_ids(candidate_review)
-            gap_persists = bool(gap_ids & persisted_gaps)
-            if not gap_persists and base["delta"] is not None and base["delta"] >= _VALIDATION_DELTA:
-                base["status"] = "supported"
-                base["match_reason"] = "验证场实际覆盖能力，目标缺口未重复且 exact_score 提升至少 0.5"
-            else:
-                base["status"] = "partially"
-                base["match_reason"] = "验证场实际覆盖能力，但缺口仍在或分数提升不足 0.5"
-            result[key] = base
+        actions = source["review"].get("action_plan") or []
+        if not actions:
+            continue
+        day = dates[id(source)]
+        later = [r for r in reviewed if r.get("id") != source.get("id") and practice[id(r)] == practice[id(source)]
+                 and day and dates[id(r)] and day < dates[id(r)]]
+        for action in actions:
+            if isinstance(action, dict):
+                key = (str(source.get("id") or ""), str(action.get("id") or ""))
+                result[key] = _validation_for_action(source, action, later, indices)
     return result
 
 
 def read_related_interviews(records: List[Dict[str, Any]], skill_id: str = "", gap_id: str = "", limit: int = 3) -> List[Dict[str, Any]]:
-    """Return bounded historical evidence fragments, never raw interview text."""
+    """Return one verified quotation per distinct interview on the requested subject."""
     limit = max(1, min(3, int(limit or 3)))
-    skill_id = str(skill_id or "").strip()
-    gap_id = str(gap_id or "").strip()
     rows = []
-    for interview in sorted(
-        [item for item in records if isinstance(item, dict) and isinstance(item.get("review"), dict)],
-        key=lambda item: str(item.get("date", "")),
-        reverse=True,
-    ):
-        review = interview.get("review") or {}
-        matched = []
-        for skill in review.get("skill_diagnosis") if isinstance(review.get("skill_diagnosis"), list) else []:
-            if skill_id and isinstance(skill, dict) and skill.get("skill_id") == skill_id:
-                evidence = _verified_skill_evidence(skill)
-                if evidence:
-                    matched.append({"gap_title": "", "evidence": evidence})
-        for gap in review.get("gaps") if isinstance(review.get("gaps"), list) else []:
+    for interview in sorted(distinct_interviews(records), key=lambda row: str(row.get("date") or ""), reverse=True):
+        if not has_current_review(interview) or not interview.get("id"):
+            continue
+        review = interview["review"]
+        turns = transcript_turns(interview.get("transcript"))
+        items = []
+        for gap in review.get("gaps") or []:
             if not isinstance(gap, dict):
                 continue
-            candidate_gap = str(gap.get("canonical_gap_id", "") or gap.get("gap_id", "")).strip()
-            if gap_id and candidate_gap != gap_id:
-                continue
-            evidence = str(gap.get("evidence", "")).strip()
-            if evidence and not evidence.startswith("（无转写原文"):
-                matched.append({"gap_title": str(gap.get("title", ""))[:180], "evidence": evidence[:500]})
-        for match in matched:
-            rows.append({
-                "company": str(interview.get("company", ""))[:120],
-                "role": str(interview.get("role", ""))[:120],
-                "round_name": str(interview.get("round_name", ""))[:80],
-                "date": str(interview.get("date", ""))[:20],
-                "gap_title": match["gap_title"],
-                "skill_id": skill_id,
-                "evidence": match["evidence"],
-            })
-            if len(rows) >= limit:
-                return rows
+            tag = gap.get("canonical_gap_id") or gap.get("gap_id") or ""
+            if gap_id and tag == gap_id and (not skill_id or tag.split("__")[0] == skill_id):
+                items.append((gap, str(gap.get("title") or ""), tag))
+        if skill_id and not gap_id:
+            for skill in review.get("skill_diagnosis") or []:
+                if not isinstance(skill, dict) or skill.get("skill_id") != skill_id:
+                    continue
+                items.append((skill, "", ""))
+                items.extend((d, "", "") for d in skill.get("dimensions") or []
+                             if isinstance(d, dict) and d.get("status") in ("observed", "contradicted"))
+        for item, title, tag in items:
+            ref = _gap_source(interview, item, turns)
+            if ref["evidence"]:
+                rows.append({**ref, "gap_title": title[:180], "gap_id": tag, "skill_id": skill_id,
+                             "evidence": ref["evidence"][:500]})
+                break
+        if len(rows) >= limit:
+            break
     return rows
 
 
-def _skill_trend(scores: List[float]) -> str:
-    """improving / stable / declining from a date-ordered score series."""
-    if len(scores) < 2:
+def _skill_trend(pairs):
+    if not pairs:
         return "insufficient_data"
-    latest = scores[-1]
-    earlier = scores[:-1]
-    diff = latest - (sum(earlier) / len(earlier))
+    diff = sum((p["after"]["score"] - p["before"]["score"]) * p["weight"] for p in pairs) / sum(p["weight"] for p in pairs)
     if diff >= _TREND_DELTA:
         return "improving"
     if diff <= -_TREND_DELTA:
@@ -242,6 +220,8 @@ def _outcome_signal(reviewed: List[Dict[str, Any]], comparable: str) -> Dict[str
             continue
         review = interview.get("review") or {}
         summary = review.get("score_summary") or {}
+        if summary.get("score_scope") == "dimensions_only":
+            continue
         try:
             score = float(summary.get("coach_score"))
         except (TypeError, ValueError):
@@ -298,17 +278,187 @@ def _outcome_signal(reviewed: List[Dict[str, Any]], comparable: str) -> Dict[str
     return result
 
 
-def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict[str, Dict[str, Any]] = None) -> Dict[str, Any]:
+def _gap_source(interview, gap, turns):
+    quote = str(gap.get("evidence") or "").strip()
+    source = {key: str(interview.get(key) or "") for key in ("company", "role", "round_name", "date")}
+    source.update(interview_id=str(interview.get("id") or ""), evidence="", evidence_status="unverified")
+    if not quote or quote.startswith("（无转写原文"):
+        return source
+    # Keep legacy excerpts readable even after their transcript is cleared.
+    source["unverified_excerpt"] = quote
+    if len(quote) < 4:
+        return source
+    lines = str(interview.get("transcript") or "").splitlines()
+    matches = [turn for turn in turns if quote in lines[turn["line"] - 1]]
+    if len(matches) != 1:
+        return source
+    line = matches[0]["line"]
+    if lines[line - 1].count(quote) != 1:
+        return source
+    if matches[0]["role"] == "unknown" and all(t["role"] == "unknown" for t in turns):
+        source.update(evidence_status="located_note", speaker="note", line=line)
+        return source
+    if matches[0]["role"] != "candidate":
+        return source
+    source.pop("unverified_excerpt")
+    source.update(evidence=quote, evidence_status="verified", speaker="candidate", line=line)
+    return source
+
+
+def _complete_conversion_sources(group, reviewed):
+    if not group:
+        return
+    verified_lines = {(s["interview_id"], s.get("line")): s for s in group["sources"] if s["evidence_status"] == "verified"}
+    if not any(USER_OVER_VIEWS.fullmatch(re.sub(r"\s+", "", s["evidence"])) for s in verified_lines.values()):
+        return
+    by_question = defaultdict(list)
+    for row in reviewed:
+        for opening, (question, exchange) in question_index(row.get("transcript"), row["review"]).items():
+            topic = CONVERSION_OPENING.fullmatch(opening)
+            if not topic or not question.get("question_id"):
+                continue
+            answers = [t for t in exchange if t["role"] == "candidate"]
+            first = [t for t in answers if t["stage"] == "first_answer"]
+            if len(first) != 1 or any(PER_VISIT.search(t["text"]) for t in answers):
+                continue
+            formula = USER_OVER_VIEWS.fullmatch(re.sub(r"\s+", "", first[0]["text"]))
+            if formula and formula["event"] == topic["event"]:
+                existing = verified_lines.get((row.get("id"), first[0]["line"]))
+                by_question[(practice_material(row), opening)].append((row, question, first[0], existing))
+    for (_, opening), matches in by_question.items():
+        # An earlier review must already have identified a definition gap on this
+        # exact formula line. A shared question label alone cannot create a gap.
+        anchor = next((ref for _, _, _, ref in matches if ref and
+                       USER_OVER_VIEWS.fullmatch(re.sub(r"\s+", "", ref["evidence"]))), None)
+        if not anchor or len({row["id"] for row, _, _, _ in matches}) < 2:
+            continue
+        for row, question, turn, ref in matches:
+            if ref is None:
+                ref = {k: str(row.get(k) or "") for k in ("company", "role", "round_name", "date")}
+                ref.update(interview_id=row["id"], line=turn["line"], evidence=turn["text"], speaker="candidate",
+                           evidence_status="verified", source_number=len(group["sources"]) + 1)
+                group["sources"].append(ref)
+            ref.update(question_id=question["question_id"], stage="first_answer")
+            if ref["interview_id"] != anchor["interview_id"]:
+                event = CONVERSION_OPENING.fullmatch(opening)["event"]
+                reason = f"回答{event}转化率时，首答用{event}人数除以页面访问或浏览次数。同一用户重复访问会被多次计入分母。"
+                group["_links"].append((ref, {"interview_id": anchor["interview_id"], "evidence": anchor["evidence"],
+                                               "reason": reason, "confirmation_source": "checked_formula"}))
+
+
+def _summarise_gap(group):
+    sources = group["sources"]
+    verified = {
+        (s["interview_id"], s["evidence"]): s for s in sources
+        if s["evidence_status"] == "verified" and s["interview_id"]
+    }
+    interview_ids = {s["interview_id"] for s in sources if s["interview_id"]}
+    verified_ids = {iid for iid, _ in verified}
+    group.update(interview_count=len(interview_ids), occurrences=len(sources), verified_occurrences=len(verified))
+    group["status"] = "single" if len(interview_ids) == 1 and verified else "insufficient_evidence"
+    if len(verified_ids) >= 2:
+        group["status"] = "compare"
+
+    # Each semantic comparison was made during review. Recheck both ends against
+    # surviving records, then count only the quotes linked to that specific reason.
+    by_reason = {}
+    formula_reasons = set()
+    for current, link in group.pop("_links"):
+        reason = str(link.get("reason") or "").strip()
+        if not reason or reason in {group["title"], group["canonical_gap_id"]}:
+            continue
+        previous = verified.get((str(link.get("interview_id") or ""), str(link.get("evidence") or "")))
+        if not previous or current["evidence_status"] != "verified" or previous["interview_id"] == current["interview_id"]:
+            continue
+        if any(is_only_measurement_limit(s["evidence"]) for s in (previous, current)):
+            continue
+        if link.get("confirmation_source") == "checked_formula":
+            formula_reasons.add(reason)
+        matched = by_reason.setdefault(reason, {})
+        for source in (previous, current):
+            matched[source["source_number"]] = source
+    comparisons = [
+        {"reason": reason, "sources": [matched[n] for n in sorted(matched)]}
+        for reason, matched in by_reason.items()
+    ]
+    group["comparisons"] = comparisons
+    if comparisons:
+        most_supported = max(comparisons, key=lambda c: len({s["interview_id"] for s in c["sources"]}))
+        group.update(status="recurring", repeated_sources=most_supported["sources"], repeat_reason=most_supported["reason"])
+        if most_supported["reason"] in formula_reasons:
+            group["confirmation_source"] = "checked_formula"
+    return group
+
+
+def report_source_version(interviews, gap_overrides):
+    """Identify report inputs independently of snapshot times and question practice drafts."""
+    digest = hashlib.sha256(_ALGORITHM_VERSION.encode())
+    for record in distinct_interviews(interviews):
+        if not has_current_review(record):
+            continue
+        review = record["review"]
+        fields = {key: record.get(key) for key in (
+            "id", "application_id", "date", "created_at", "company", "role", "round_name", "outcome", "outcome_source", "transcript",
+        )}
+        fields["review"] = {key: review.get(key) for key in (
+            "summary", "schema_version", "scored_by", "score_summary", "gaps", "skill_diagnosis", "action_plan", "action_checks",
+        )}
+        fields["questions"] = [
+            {key: value for key, value in question.items() if key != "attempts"}
+            for question in review.get("questions") or [] if isinstance(question, dict)
+        ]
+        digest.update(json.dumps(fields, ensure_ascii=False, sort_keys=True).encode())
+    digest.update(json.dumps(gap_overrides, ensure_ascii=False, sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def training_priority(action):
+    """Prefer higher declared priority, unresolved evidence, primary actions, and recent sources."""
+    validation = action.get("validation") or {}
+    return (
+        (action.get("coaching_check") or {}).get("status") != "unverified",
+        {"高": 3, "中": 2, "低": 1}.get(action.get("priority"), 0),
+        validation.get("status") != "supported",
+        bool(action.get("repeat_reason")) or validation.get("status") == "recurring",
+        bool(action.get("is_primary")),
+        str(action.get("source_date") or ""),
+    )
+
+
+def growth_population(interviews, scope=None):
+    """Keep personal history and practice cases as distinct comparison populations."""
+    if scope not in (None, "personal", "practice"):
+        raise ValueError("请选择个人面试或练习案例。")
+    groups = {"personal": [], "practice": []}
+    for row in interviews:
+        groups["practice" if practice_material(row) else "personal"].append(row)
+    selected = scope or ("practice" if groups["practice"] and not groups["personal"] else "personal")
+    counts = {key: len(distinct_interviews(rows)) for key, rows in groups.items()}
+    return selected, groups[selected], counts
+
+
+def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict[str, Dict[str, Any]] = None, *, scope=None) -> Dict[str, Any]:
     gap_overrides = gap_overrides if isinstance(gap_overrides, dict) else {}
-    reviewed = [item for item in interviews if isinstance(item.get("review"), dict)]
+    scope, interviews, counts = growth_population(interviews, scope)
+    stored_count = len(interviews)
+    interviews = distinct_interviews(interviews)
+    reviewed = [item for item in interviews if has_current_review(item)]
     # Sort by date ascending so "latest" and trend are deterministic. A missing
     # date is treated as earliest, so undated records never masquerade as recent.
     reviewed_sorted = sorted(reviewed, key=lambda item: str(item.get("date", "") or ""))
 
+    indices = {id(record): _validation_sources(record) for record in reviewed}
+    validations = compute_validations(reviewed, indices)
+    interview_labels = {
+        str(record.get("id") or ""): " · ".join(filter(None, (record.get("date"), record.get("company"), record.get("round_name"))))
+        for record in reviewed
+    }
+
     skill_scores: Dict[str, List[float]] = defaultdict(list)
     skill_sources: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    observations = defaultdict(list)
     gap_groups: Dict[str, Dict[str, Any]] = {}
-    open_actions: List[Dict[str, str]] = []
+    open_actions: List[Dict[str, Any]] = []
     validation_rows: List[Dict[str, Any]] = []
     timeline: List[Dict[str, str]] = []
     scoring_identities = set()
@@ -329,7 +479,11 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
         identity, complete = _scoring_identity(review)
         scoring_identities.add(identity)
         has_unknown_scoring = has_unknown_scoring or not complete
+        turns = transcript_turns(str(interview.get("transcript") or ""))
+        locate = performance_quote_locator(interview.get("transcript"))
         for gap in review.get("gaps") or []:
+            if not isinstance(gap, dict):
+                continue
             title = str(gap.get("title", "")).strip()
             raw_canonical = str(gap.get("canonical_gap_id", "")).strip()
             canonical = raw_canonical if raw_canonical in gap_tag_ids() else ""
@@ -345,23 +499,22 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
             if override.get("ignored") is True:
                 continue
             display_title = str(override.get("title", "")).strip()[:160] or title
-            group = gap_groups.get(key)
-            source = {
-                "interview_id": str(interview.get("id", "")),
-                "company": str(interview.get("company", "")),
-                "role": str(interview.get("role", "")),
-                "round_name": str(interview.get("round_name", "")),
-                "date": str(interview.get("date", "")),
-                "evidence": str(gap.get("evidence", ""))[:500],
-            }
-            if group is None:
-                gap_groups[key] = {"gap_key": key, "canonical_gap_id": out_canonical, "title": display_title, "occurrences": 1, "sources": [source]}
+            group = gap_groups.setdefault(key, {"gap_key": key, "canonical_gap_id": out_canonical, "title": display_title, "sources": [], "_links": []})
+            if display_title:
+                group["title"] = display_title
+            source = _gap_source(interview, gap, turns)
+            existing = next((s for s in group["sources"] if (
+                s["interview_id"] == source["interview_id"]
+                and s["evidence"] == source["evidence"]
+                and s.get("unverified_excerpt") == source.get("unverified_excerpt")
+            )), None)
+            if existing is None:
+                source["source_number"] = len(group["sources"]) + 1
+                group["sources"].append(source)
             else:
-                group["occurrences"] += 1
-                if display_title:  # keep the most recent (date-sorted) title for display
-                    group["title"] = display_title
-                if source not in group["sources"]:
-                    group["sources"].append(source)
+                source = existing
+            if isinstance(gap.get("same_issue_as"), dict):
+                group["_links"].append((source, gap["same_issue_as"]))
         for skill in review.get("skill_diagnosis") or []:
             skill_id = str(skill.get("skill_id", "")).strip()
             if skill_id not in PM_SKILL_DIMENSIONS:
@@ -376,6 +529,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
                 except (TypeError, ValueError):
                     exact_score = None
             if skill_id and exact_score is not None and 1 <= exact_score <= 5:
+                observations[skill_id].append((identity if complete else None, dimension_observations(skill, locate)))
                 skill_scores[skill_id].append(exact_score)
                 skill_sources[skill_id].append({
                     "interview_id": str(interview.get("id", "")),
@@ -388,25 +542,26 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
                     "evidence": str(skill.get("evidence", ""))[:500],
                 })
         for action in review.get("action_plan") or []:
-            validation = action.get("validation") if isinstance(action.get("validation"), dict) else {"status": "pending"}
-            validation_status = str(validation.get("status", "pending")).strip().lower()
-            if validation_status not in {"supported", "partially", "pending"}:
-                validation_status = "partially" if validation_status == "inconclusive" else "pending"
+            if not isinstance(action, dict):
+                continue
+            key = (str(interview.get("id") or ""), str(action.get("id") or ""))
+            validation = validations[key]
+            target_key = (action_target(interview, action, indices[id(interview)][0]) or {}).get("target_key", "")
+            action = practice_view(action)
+            target = interview_labels.get(validation["interview_id"], "")
             validation_rows.append({
-                "action_id": str(action.get("id", ""))[:100],
-                "source_interview_id": str(action.get("source_interview_id", interview.get("id", "")))[:80],
-                "source_date": str(action.get("source_interview_date", interview.get("date", "")))[:20],
-                "action": str(action.get("action", ""))[:500],
-                "status": validation_status,
-                "interview_id": str(validation.get("interview_id", ""))[:80],
-                "evidence": str(validation.get("evidence", ""))[:500],
-                "match_reason": str(validation.get("match_reason", ""))[:240],
-                "delta": validation.get("delta") if isinstance(validation.get("delta"), (int, float)) else None,
-                "computed_at": str(validation.get("computed_at", ""))[:40],
+                **validation,
+                "action_id": key[1], "source_interview_id": key[0],
+                "source_date": interview.get("date") or "",
+                "source_label": interview_labels.get(key[0], ""), "target_label": target,
+                "action": str(action.get("action") or "")[:500],
             })
             if not action.get("done"):
                 criteria = action.get("success_criteria") if isinstance(action.get("success_criteria"), list) else []
                 open_actions.append({
+                    "action_id": str(action.get("id", ""))[:100],
+                    "target_key": target_key,
+                    "source_gap_ids": list(action.get("source_gap_ids") or []),
                     "action": str(action.get("action", ""))[:500],
                     "reason": str(action.get("reason", ""))[:700],
                     "priority": str(action.get("priority", "中"))[:10],
@@ -418,33 +573,48 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
                     "source_date": str(action.get("source_interview_date", interview.get("date", "")))[:20],
                     "from": "%s · %s" % (interview.get("company", ""), interview.get("round_name", "面试")),
                     "validation": validation_rows[-1],
+                    "coaching_check": action.get("coaching_check") or {},
                     "is_primary": bool(action.get("is_primary")),
                 })
 
     skill_summary = []
+    skill_names = {s["id"]: s["name"] for s in PM_SKILLS}
     for skill_id, scores in skill_scores.items():
+        sources = skill_sources[skill_id]
+        pairs = []
+        if len(sources) >= 2:
+            before, after = sources[-2:]
+            (old_version, old_dims), (new_version, new_dims) = observations[skill_id][-2:]
+            old_day, new_day = interview_day(before), interview_day(after)
+            if (old_day and new_day and old_day < new_day and before["interview_id"] != after["interview_id"]
+                    and old_version and old_version == new_version):
+                pairs = compare_dimensions(skill_id, old_dims, new_dims)
         skill_summary.append({
             "skill_id": skill_id,
+            "skill_name": skill_names[skill_id],
             "average_score": round(sum(scores) / len(scores), 1),
             "observations": len(scores),
             "latest_score": scores[-1],
-            "trend": _skill_trend(scores),
-            "trend_comparable": False,
+            "trend": _skill_trend(pairs),
+            "trend_comparable": bool(pairs),
+            "compared_dimensions": pairs,
             "sources": skill_sources[skill_id][-8:],
         })
     skill_summary.sort(key=lambda item: (item["average_score"], -item["observations"]))
 
+    _complete_conversion_sources(gap_groups.get("metrics_experiment__definition"), reviewed_sorted)
+    changes = interview_changes(reviewed_sorted, indices, gap_groups, gap_overrides)
     recurring_gaps = sorted(
-        gap_groups.values(),
-        key=lambda group: (-group["occurrences"], group["title"]),
+        (_summarise_gap(group) for group in gap_groups.values()),
+        key=lambda group: (group["status"] != "recurring", -group["interview_count"], -group["occurrences"], group["title"]),
     )[:8]
 
-    validation_summary = {"supported": 0, "partially": 0, "pending": 0}
+    validation_summary = {"supported": 0, "recurring": 0, "inconclusive": 0, "pending": 0}
     for row in validation_rows:
         validation_summary[row["status"]] = validation_summary.get(row["status"], 0) + 1
     recent_validations = sorted(
         validation_rows,
-        key=lambda item: (str(item.get("computed_at", "")), str(item.get("source_date", ""))),
+        key=lambda item: (item["target_label"] or item["source_date"], item["source_date"]),
         reverse=True,
     )[:6]
 
@@ -456,17 +626,22 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
         comparability = "mixed_model"
     else:
         comparability = "comparable"
-    for item in skill_summary:
-        item["trend_comparable"] = comparability == "comparable"
-
     memory = {
         "memory_version": "1.4",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "report_version": report_source_version(interviews, gap_overrides),
         "reviewed_interviews": len(reviewed),
+        "scope": scope,
+        "scope_counts": counts,
+        "stale_review_count": sum(1 for item in interviews if item.get("review_stale")),
+        "insufficient_evidence_review_count": sum(review_needs_evidence(item) for item in interviews),
         "total_interviews": len(interviews),
+        "demo_duplicate_count": stored_count - len(interviews),
         "recurring_gaps": recurring_gaps,
+        "interview_changes": changes,
         "skill_summary": skill_summary,
-        "open_actions": open_actions[:8],
+        "open_action_count": len(open_actions),
+        "open_actions": sorted(open_actions, key=training_priority, reverse=True),
         "validation_summary": validation_summary,
         "recent_validations": recent_validations,
         "timeline": sorted(timeline, key=lambda item: item.get("date", "")),
@@ -494,7 +669,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
         })
     memory["audit"] = {
         "aggregation": "deterministic",
-        "algorithm_version": "growth-memory-1.4",
+        "algorithm_version": _ALGORITHM_VERSION,
         "replayable": True,
         "input_count": len(replay_inputs),
         "inputs": replay_inputs,
