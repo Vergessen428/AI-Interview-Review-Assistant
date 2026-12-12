@@ -85,6 +85,159 @@ async function checkWorkbenchNavigation(browser, base, width, hasRounds) {
   }
 }
 
+
+async function checkPracticeImport(browser, base) {
+  const page = await browser.newPage({viewport: {width:1440, height:920}});
+  const errors = [];
+  let modelRequests = 0;
+  page.setDefaultTimeout(7500);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route(/\/api\/(?:growth-report|interviews\/[^/]+\/review)$/, route => {
+    modelRequests++;
+    return route.fulfill({status:502, json:{ok:false, code:'model_service_error', error:'浏览器回归测试，模型不可用。'}});
+  });
+  const snap = async name => {
+    if (process.env.WORKBENCH_SCREENSHOTS) {
+      await page.screenshot({path: process.env.WORKBENCH_SCREENSHOTS + '/' + name + '.png'});
+    }
+  };
+  try {
+    const demo = await page.request.get(base + '/demo');
+    assert.equal(demo.status(), 200);
+    assert.equal(demo.url(), base + '/demo/');
+    for (const asset of ['/demo/no.json', '/demo/README.md', '/demo/%2e%2e%2fapp%2fdata']) {
+      assert.equal((await page.request.get(base + asset)).status(), 404);
+    }
+    await page.goto(base + '/demo/');
+    await page.locator('#return-app').click();
+    await page.locator('#workspace-home').waitFor();
+    const ids = [];
+    async function fillCase(item) {
+      const entry = page.getByRole('button', {name: /^(?:＋\s*)?录入(?:新|第一场)?面试$/});
+      await entry.click();
+      await page.locator('#case-materials > summary').click();
+      await page.locator('#case-select').selectOption(item);
+      await page.locator('#case-fill').click();
+    }
+    for (const n of [1, 2, 3]) {
+      if (n === 1) {
+        await page.goto(base + '/demo/#case/a-growth-r1');
+        await page.getByRole('link', {name:'带入工作台'}).click();
+        await page.waitForURL('**/#new');
+      } else await fillCase('a-growth-r' + n);
+      await page.locator('#save-button.with-example').waitFor();
+      assert.match(await page.locator('#case-review-note').innerText(), /不会调用模型/);
+      assert.equal(await page.locator('#delete-interview').isVisible(), false);
+      assert.equal(await page.locator('#interview-form [name=transcript]').evaluate(el => el.scrollTop), 0);
+      if (n === 1) {
+        const field = page.locator('#interview-form [name=transcript]');
+        const raw = await field.inputValue();
+        await field.fill(raw + '新的回答');
+        assert.equal(await page.locator('#save-button').innerText(), '保存档案');
+        assert.match(await page.locator('#case-review-note').innerText(), /不会套用/);
+        await field.fill(raw);
+        await page.locator('#save-button.with-example').waitFor();
+        await snap('import');
+      }
+      const created = page.waitForResponse(r => r.url() === base + '/api/interviews' && r.request().method() === 'POST');
+      await page.locator('#save-button').click();
+      const response = await created;
+      assert.equal(response.status(), 201);
+      const {interview} = await response.json();
+      ids.push(interview.id);
+      assert.equal(interview.review.review_origin, 'practice_replay');
+      await page.locator('#review-panel').waitFor();
+      assert.equal(await page.locator('#review-state').innerText(), '历史示例复盘');
+      assert.equal(await page.locator('#review-content .question-item').count(), 5);
+      if (n === 2) {
+        await snap('two');
+        await page.locator('[data-view="growth-view"]').click();
+        const scope = page.locator('#growth-population');
+        await page.locator('#growth-scope:not(:empty)').waitFor();
+        if (await scope.isVisible() && await scope.inputValue() === 'personal') {
+          assert.ok(await page.locator('#local-changes').isHidden());
+          await scope.selectOption('practice');
+        }
+        await page.locator('#local-changes [data-status="recurring"]').first().waitFor();
+        assert.match(await page.locator('#selected-change').innerText(), /2 场、2 处/);
+        await snap('growth2');
+        await page.locator('#selected-change [data-source-question]').click();
+        await page.locator('#home-practice textarea').waitFor();
+        const exercise = page.locator('#home-practice .practice-count-inputs input');
+        for (const denominator of ['3', '1']) {
+          await exercise.first().fill('1');
+          await exercise.last().fill(denominator);
+          await page.locator('#home-practice .primary-button').click();
+          const expected = denominator === '3' ? 'example_retry' : 'example_correct';
+          await page.locator('#home-practice .practice-result [data-status=' + expected + ']').waitFor();
+        }
+        await page.keyboard.press('Escape');
+        const after = await (await page.request.get(base + '/api/interviews/' + interview.id)).json();
+        assert.deepEqual(after.interview.review.questions.map(q => q.attempts?.length || 0), [0,2,0,0,0]);
+        const origin = page.locator('#selected-change .ac-after .ac-link');
+        await origin.click();
+        await page.waitForURL('**/#interview/' + interview.id);
+        const original = page.locator('#review-content .question-item').nth(1);
+        assert.match(await original.textContent(), /分子 1，分母 1/);
+        await page.getByRole('button', {name:'返回刚才的两场对照'}).click();
+        await page.waitForURL('**/#growth');
+        await origin.waitFor();
+        await page.waitForFunction(() => document.activeElement.matches('#selected-change .ac-after .ac-link'));
+      }
+    }
+    assert.equal(modelRequests, 0);
+    await page.locator('[data-view="growth-view"]').click();
+    await page.locator('#local-changes [data-status="first_answer"]').first().waitFor();
+    assert.equal(await page.locator('#change-choices button').count(), 2);
+    assert.equal(await page.locator('#selected-change .ac-card').count(), 2);
+    await page.locator('#selected-change .change-more > summary').click();
+    assert.match(await page.locator('#selected-change .change-more').innerText(), /同一问题再次出现/);
+    await page.locator('#selected-change .change-more > summary').click();
+    await snap('growth3');
+    await page.locator('#generate-growth').click();
+    await page.waitForFunction(() => document.querySelector('#growth-state').textContent === '模型服务报错');
+    assert.equal(modelRequests, 1);
+    assert.match(await page.locator('#growth-error').innerText(), /仍可使用本地原话对照/);
+    assert.equal(await page.locator('#selected-change .ac-card:visible').count(), 2);
+    const scope = page.locator('#growth-population');
+    if (await scope.isVisible()) {
+      await scope.selectOption('personal');
+      await page.locator('#growth-scope').filter({hasText:'个人面试'}).waitFor();
+      assert.equal(await page.locator('#selected-change .ac-card').count(), 0);
+      assert.equal(await page.locator('#growth-error').isVisible(), false);
+      assert.ok(await page.locator('#generate-growth').isDisabled());
+      await scope.selectOption('practice');
+      await page.locator('#selected-change .ac-card').first().waitFor();
+    }
+    await fillCase('a-growth-r1');
+    await page.waitForURL('**/#interview/' + ids[0]);
+    await page.locator('#review-panel').waitFor();
+    const saved = (await (await page.request.get(base + '/api/interviews')).json()).interviews
+      .filter(row => ids.includes(row.id) || row.practice_case_id);
+    assert.equal(saved.length, 3);
+    assert.equal(new Set(saved.map(r => r.application_id)).size, 1);
+    await page.locator('#brand-home').click();
+    await page.locator('#workspace-home').waitFor();
+    await snap('home');
+    await page.locator('#home-new-interview').click();
+    const draft = page.locator('#interview-form [name=transcript]');
+    await draft.fill('先保留我的手记，再看示例。');
+    await page.goto(base + '/demo/#case/b-growth-r1');
+    await page.locator('#return-app').click();
+    await page.locator('#case-fill:enabled').waitFor();
+    assert.equal(await draft.inputValue(), '先保留我的手记，再看示例。');
+    assert.equal(await page.locator('#case-select').inputValue(), 'b-growth-r1');
+    assert.deepEqual(errors, []);
+    console.log('Reviewed practice imports, local evidence, question return, and report failure fallback passed.');
+  } catch (error) {
+    await snap('problem');
+    console.error('At', page.url(), errors, (await page.locator('body').innerText()).slice(0,400));
+    throw error;
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkMaterialEditor() {
   const base = process.env.MATERIAL_TEST_URL;
   assert(base, 'Set MATERIAL_TEST_URL to a disposable workbench with an empty archive.');
@@ -190,6 +343,7 @@ async function checkMaterialEditor() {
     await intake.locator('#research-view').waitFor();
     assert.equal(new URL(intake.url()).hash, '#research', 'First save replaces the transient intake route');
     await intake.close();
+    await checkPracticeImport(browser, base);
     console.log('Desktop and narrow-screen navigation, material saves, demo reuse, and draft recovery passed.');
   } finally {
     await browser.close();

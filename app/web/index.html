@@ -6,14 +6,16 @@
   <title>秋招助手 · 面试工作台</title>
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/home.css" />
+  <link rel="stylesheet" href="/demo/compare.css" />
+  <link rel="icon" type="image/svg+xml" href="/demo/leaf.svg" />
 </head>
 <body>
-  <section class="login-gate" id="login-gate" hidden><form id="login-form" class="login-panel"><span class="brand-mark">Q</span><h1>秋招助手</h1><p>输入部署时设置的访问口令后继续。</p><label><span>访问口令</span><input id="access-token" type="password" autocomplete="current-password" required /></label><button class="primary-button" type="submit" id="login-button">进入工作台</button><p class="login-error" id="login-error" hidden></p></form></section>
-  <div class="app-shell">
+  <section class="login-gate" id="login-gate" hidden><form id="login-form" class="login-panel"><img alt="" class="brand-leaf" src="/demo/leaf.svg" width="40" height="43"><h1>秋招助手</h1><p>输入部署时设置的访问口令后继续。</p><label><span>访问口令</span><input id="access-token" type="password" autocomplete="current-password" required /></label><button class="primary-button" type="submit" id="login-button">进入工作台</button><p class="login-error" id="login-error" hidden></p></form></section>
+  <div class="app-shell" aria-busy="true" inert>
     <aside class="sidebar">
       <a href="#review" id="brand-home" class="brand" aria-label="秋招助手 · 返回工作台首页">
-        <span class="brand-mark" aria-hidden="true">Q</span>
-        <div><p class="eyebrow">AUTUMN PM COACH</p><h1>秋招助手</h1></div>
+        <img alt="" class="brand-leaf" src="/demo/leaf.svg" width="40" height="43">
+        <div><p class="eyebrow" id="workspace-kind">AUTUMN PM COACH</p><h1>秋招助手</h1></div>
       </a>
       <nav class="main-nav" aria-label="主导航">
         <button class="nav-button active" type="button" data-view="review-view" aria-controls="review-view" aria-current="page">
@@ -41,7 +43,7 @@
         <div class="archive-contents">
           <div class="archive-tools">
             <button id="new-application" type="button">新增岗位</button>
-            <button id="load-demo" type="button">载入演示档案</button>
+            <button id="load-demo" type="button">载入单场手记</button>
           </div>
           <label id="archive-filter-wrap" hidden>
             <span id="archive-filter-label">筛选公司</span>
@@ -50,10 +52,12 @@
           <nav class="interview-list" id="interview-list" aria-label="面试档案"></nav>
         </div>
       </details>
+      <a href="/demo/" id="open-story" target="_blank" rel="noopener">查看三轮复盘演示 <span aria-hidden="true">↗</span></a>
       <div class="local-note"><span class="local-dot"></span><p>资料默认保存在本机。转写、复盘和搜索仅在你主动发起时调用 Gemini。</p></div>
     </aside>
 
     <main class="main-content">
+      <p class="startup-label">正在打开本地档案…</p>
       <header class="topbar"><div class="page-heading">
         <button id="workspace-back" type="button" hidden>返回工作台</button>
         <p class="eyebrow" id="top-eyebrow">秋招工作台</p><h2 id="page-title" tabindex="-1">面试工作台</h2><p id="round-byline" hidden></p></div><div class="topbar-actions"><div class="task-status" id="task-status" hidden role="status" aria-live="polite"><span class="task-status-dot"></span><span id="task-status-label">无后台任务</span><button class="text-button" id="cancel-task" type="button">取消任务</button></div><div class="model-status"><span class="status-dot"></span><span id="model-status">正在检查 Gemini</span></div>
@@ -69,7 +73,7 @@
                   <p id="home-kicker"></p>
                   <h3 id="home-headline">录入第一场面试</h3>
                   <p id="home-context"></p>
-                  <div class="home-buttons"><button type="button" id="home-continue">录入面试</button><button type="button" id="home-secondary" hidden></button><button type="button" id="home-pick-question" hidden>选一道题回看</button></div>
+                  <div class="home-buttons"><button type="button" id="home-continue">录入面试</button><a id="home-secondary" target="_blank" rel="noopener" href="/demo/" hidden>看三轮复盘演示 ↗</a><button type="button" id="home-pick-question" hidden>选一道题回看</button></div>
                 </div>
               </section>
               <details id="home-revisit" hidden>
@@ -146,6 +150,7 @@
             </details>
             <p class="validation-empty validation-hint" id="validation-hint" hidden></p>
             <label class="consent-row"><input id="consent-check" type="checkbox" /><span>我确认有权使用这份面试材料进行本地保存、音频转写和 AI 复盘。</span></label>
+            <p class="subtle" id="case-review-note" hidden></p>
             <p class="subtle privacy-note">本地保存不代表不会出网：点击复盘、搜索或转写时，相关材料会发送给你配置的模型/搜索服务；静态 Demo 不发送真实数据。</p><p class="subtle sensitive-warning" id="sensitive-warning" role="status" aria-live="polite" hidden></p><div class="form-actions"><button class="secondary-button" type="submit" id="save-button">保存档案</button><button class="primary-button" type="button" id="review-button">生成 PM 复盘</button><button class="text-button" type="button" id="discard-intake" hidden>舍弃草稿</button><button class="text-button" type="button" id="delete-interview" hidden>删除这场记录</button></div>
           </form>
           <section class="panel review-panel" id="review-panel" aria-label="本场复盘与行动" hidden>
@@ -208,6 +213,12 @@
             </div>
             <div class="growth-command"><button class="primary-button" id="generate-growth" type="button" disabled>生成阶段报告</button><span class="review-state" id="growth-state" role="status">等待数据</span></div>
           </div>
+          <p id="growth-error" role="alert" hidden></p>
+          <details id="local-changes" hidden open>
+            <summary>原话对照<span>本地核对，无需调用模型</span></summary>
+            <div id="change-choices" role="group" aria-label="选择对照的问题"></div>
+            <div id="selected-change"></div>
+          </details>
           <div id="growth-empty"><p>完成两场复盘后，可以对照同类问题的问答原文。</p><div id="growth-recent-rounds" hidden></div></div>
           <div id="growth-content" hidden></div>
         </section>
@@ -251,10 +262,11 @@
     <div id="home-practice-content"></div>
     <p id="home-practice-state" role="status"></p>
   </dialog>
+  <script src="/demo/compare.js"></script>
   <script src="/interview-changes.js"></script>
   <script src="/question-revisit.js"></script>
   <script src="/material-drafts.js"></script>
-  <script src="/app.js"></script>
   <script src="/case-import.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

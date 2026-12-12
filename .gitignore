@@ -12,3 +12,6 @@ mini_agent_python/data/*.json
 mini_agent_python/data/*.audio
 mini_agent_python/logs/*.jsonl
 mini_agent_python/workspace/summary.md
+
+# Reproducible local demo bundles and browser test screenshots.
+/artifacts/

@@ -21,7 +21,7 @@ from .score_evidence import limit_sparse_score
 from .demo_interview import (DEMO_APPLICATION_ID, SAMPLE_ASSESSMENT_FIELDS, has_legacy_sample_scores,
                              is_builtin_demo, preferred_demo)
 from .interview_review import sample_review
-from .review_identity import identify_review, action_signature, advice_signature, review_needs_evidence
+from .review_identity import identify_review, action_signature, advice_signature, review_needs_evidence, stable_id
 from .probe_scope import verified_probe_scopes
 from .question_evidence import (
     candidate_quote, complete_block_questions, first_answer_source, has_explanation,
@@ -34,7 +34,9 @@ from .growth_practice import GrowthPractice
 from .local_store import StoreDataError, read_json_value
 from .resume_store import MAX_RESUME_CHARS
 from .pm_skills import normalise_jd_profile
-from .practice_cases import case_source_fields, practice_application, practice_question_outline, retain_legacy_case_source
+from .practice_cases import (case_source_fields, practice_application, practice_catalog,
+                             practice_question_outline, retain_legacy_case_source)
+from .practice_replay import published_review
 from .research_grounding import calculate_relevance
 
 
@@ -154,6 +156,30 @@ class InterviewStore:
         record.update({"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, "review": None})
         return record
 
+    def _attach_initial_review(self, record, review):
+        identify_review(review)
+        for action in review.get("action_plan", []):
+            self._bind_action_source(action, record)
+        record["review"] = review
+        self._refresh_question_evidence(record)
+        audit_coaching(record)
+
+    def seed_practice_archive(self):
+        """Start a new showcase with a complete set, never reseed a user's saved or cleared archive."""
+        with self._lock:
+            if os.path.exists(self.path):
+                return False
+            positions, records = {}, []
+            for key, case in practice_catalog().items():
+                aid = stable_id("application", case["company"], case["role"], case["team"])
+                positions.setdefault(aid, {**application_fields(case), "id": aid})
+                record = self._new_record({**case, "status": "已面试"})
+                record.update(id=key, application_id=aid, practice_case_id=key, material_source="practice")
+                self._attach_initial_review(record, published_review(record))
+                records.append(record)
+            self._write_all(records, list(positions.values()))
+            return True
+
     def load_demo(self, sample):
         with self._lock:
             records = self._read_all()
@@ -167,12 +193,7 @@ class InterviewStore:
                 return record, False
             # Some older sample loaders saved only the materials. Complete that exact
             # sample in place while keeping its interview ID and user-owned notes.
-            record["review"] = copy.deepcopy(sample["review"])
-            identify_review(record["review"])
-            for action in record["review"].get("action_plan", []):
-                self._bind_action_source(action, record)
-            self._refresh_question_evidence(record)
-            audit_coaching(record)
+            self._attach_initial_review(record, copy.deepcopy(sample["review"]))
             self._write_all(records)
             return record, created
 
@@ -215,6 +236,9 @@ class InterviewStore:
                 record["client_creation_id"] = creation_id
             if "practice_case_id" in payload:
                 record["practice_case_id"] = payload["practice_case_id"]
+            if payload.get("include_practice_review") is True:
+                # Validate first. Import material and review together or neither.
+                self._attach_initial_review(record, published_review(record))
             records.append(record)
             self._write_all(records, registered)
         return copy.deepcopy(record), True

@@ -1,0 +1,36 @@
+/* Deliberately scoped. The same pair is embedded in the private app. */
+.answer-pair { color:#1e392f; min-width:0 }
+.answer-pair .ac-question { display:flex; flex-wrap:wrap; align-items:center; gap:10px 20px; font-family:var(--serif,"Songti SC",serif); font-size:clamp(20px,1.7vw,26px); line-height:1.5; letter-spacing:.015em; margin:0 0 16px; color:#173c32; overflow-wrap:anywhere }
+.answer-pair .ac-question small { margin-left:auto; color:#9b511f; font:600 13px/1.6 var(--sans,sans-serif) }
+.answer-pair .ac-grid { display:grid; gap:18px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.answer-pair .ac-card { border:1px solid #dddfd5; background:#fffefa; border-radius:14px; padding:20px 24px 14px; display:flex; flex-direction:column; box-shadow:0 2px 5px #1e3e2c03 }
+.answer-pair .ac-after { border-color:#c6d9ca; background:#fbfdf8 }
+.answer-pair[data-status="recurring"] .ac-after { border-color:#e4d8bb; background:#fffdf7 }
+.ac-meta,.ac-round { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.ac-meta { justify-content:space-between; padding-bottom:12px; border-bottom:1px solid #e5e7dd }
+.ac-round strong { font-size:16px; color:#224434; overflow-wrap:anywhere }
+.ac-round time { font-size:12px; font-weight:450; color:#6d7b70; font-variant-numeric:tabular-nums }
+.ac-meta .ac-tag { font-size:12px; font-weight:600; color:#845428; background:#f8efda; padding:4px 10px; line-height:1.5; border-radius:6px }
+.ac-after .ac-tag { color:#326248; background:#e4f0e3 }
+[data-status="recurring"] .ac-after .ac-tag { color:#904823; background:#f9e6d2 }
+.ac-turn { margin-top:11px; min-width:0 }
+.ac-turn-label { color:#627369; font-size:12px; line-height:1.6 }
+.ac-turn .ac-words { font-size:15px; line-height:1.78; margin:2px 0 0; color:#314a40; overflow-wrap:anywhere; white-space:pre-wrap }
+.ac-turn.is-key .ac-words { font-size:16px; color:#183b2d; font-weight:550 }
+.ac-turn mark { background:linear-gradient(0deg, #f5dba1 45%,transparent 45%); color:inherit; font-weight:650 }
+.ac-after .ac-turn mark { background:linear-gradient(0deg,#b6dfbd 45%,transparent 45%) }
+[data-status="recurring"] .ac-after .ac-turn mark { background:linear-gradient(0deg,#f7d5aa 45%,transparent 45%) }
+.ac-footer { margin-top:auto; padding-top:12px }
+.ac-footer .ac-link,.ac-extra summary { background:none; border:none; color:#24604c; font:600 13px/1.6 var(--sans,sans-serif); padding:5px 0; cursor:pointer }
+.ac-footer .ac-link:hover,.ac-extra summary:hover { text-decoration:underline; text-underline-offset:4px }
+.ac-extra { margin-top:10px }
+.ac-card .ac-opening { margin:15px 0 4px; font-size:16px; font-weight:600; line-height:1.6; overflow-wrap:anywhere }
+@media(max-width:1120px) {
+  .answer-pair .ac-card { padding:17px 18px 13px }
+  .answer-pair .ac-grid { gap:13px }
+}
+@media(max-width:720px) {
+  .answer-pair .ac-grid { grid-template-columns:minmax(0,1fr) }
+  .answer-pair .ac-question small { margin:0 }
+  .ac-turn.is-key .ac-words { font-size:15px }
+}

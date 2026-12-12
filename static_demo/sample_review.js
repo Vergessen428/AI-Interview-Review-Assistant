@@ -779,7 +779,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
   },
   "memory": {
     "memory_version": "1.4",
-    "report_version": "3f75fc03a33b5b128baa4fe341a8a366111a5e8ce7da2ebf5578573700b380ec",
+    "report_version": "37e8ad58ab124c500a42ece0fa0c5373084ddb9351927dcb4bdec43f57f9bbef",
     "reviewed_interviews": 1,
     "scope": "practice",
     "scope_counts": {
@@ -1121,7 +1121,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
     "comparability": "comparable",
     "audit": {
       "aggregation": "deterministic",
-      "algorithm_version": "growth-memory-1.7.0",
+      "algorithm_version": "growth-memory-1.8.0",
       "replayable": true,
       "input_count": 1,
       "inputs": [

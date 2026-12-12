@@ -52,15 +52,8 @@ function renderChangeItem(item, expanded = false) {
   const past = item.past_sources || [];
   const earlier = past.filter(source => ![previous, item.after].some(shown => shown &&
     source.interview_id === shown.interview_id && source.line === shown.line));
-  let repeats = past;
-  if (item.status === 'recurring' && previous && item.after && item.prior_status === 'recurring') {
-    repeats = [...(past.length ? past : [previous]), item.after];
-  }
-  if (repeats.length > 1) {
-    const label = item.status === 'recurring' ? '同一问题' : '此前同一问题';
-    card.append(textElement('small', label + ' · ' + new Set(repeats.map(s => s.interview_id)).size +
-      ' 场、' + repeats.length + ' 处', 'change-count'));
-  }
+  const repeatLabel = window.AnswerComparison.repeatLabel(item);
+  if (repeatLabel) card.append(textElement('small', repeatLabel, 'change-count'));
   details.className = 'change-evidence';
   details.open = expanded;
   details.append(textElement('summary', item.after ? '对照原问与回答' : '查看先前原话'));
@@ -133,21 +126,20 @@ async function renderRoundChanges() {
 function appendHomeChange(root, reviewed) {
   const latest = reviewed[0];
   if (!latest) return false;
-  let round = latest;
-  let item = roundChangeItems(round.id)[0];
-  if (!item && Object.hasOwn(growthMemory?.interview_changes || {}, latest.id)) {
+  // An unrelated new round must not bury the last verified comparison.
+  const supported = window.AnswerComparison.latest(growthMemory);
+  const item = supported[0] || roundChangeItems(latest.id)[0];
+  const round = reviewed.find(row => row.id === item?.after?.interview_id) || latest;
+  if (!item) {
+    if (!Object.hasOwn(growthMemory?.interview_changes || {}, latest.id)) return false;
     root.append(textElement('small', changeSourceLabel(latest), 'change-round'),
       textElement('p', '这场尚未找到可对照的回答', 'home-growth-title'),
       homeButton('查看本场复盘', () => openHomeRound(latest)));
     return true;
   }
-  if (!item) {
-    for (const older of reviewed.slice(1)) {
-      const observed = roundChangeItems(older.id).find(change => change.status !== 'unverified');
-      if (observed) { round = older; item = observed; break; }
-    }
+  if (round.id !== latest.id) {
+    root.append(textElement('p', '最近一场没有新的可比原话。以下是上次能核对的变化。', 'home-note'));
   }
-  if (!item) return false;
   root.append(textElement('small', changeSourceLabel(round), 'change-round'), renderChangeItem(item));
   if (roundChangeItems(round.id).length > 1) {
     root.append(homeButton('查看本场其他对照', async () => {
@@ -161,4 +153,81 @@ function appendHomeChange(root, reviewed) {
     }));
   }
   return true;
+}
+
+// These questions already have independently verified turns in the local
+// archive. Keep them accessible if the optional model report fails.
+function renderLocalChanges(memory) {
+  const root = $('#local-changes');
+  const choices = $('#change-choices');
+  const body = $('#selected-change');
+  const {latest, pair, status} = window.AnswerComparison;
+  const items = latest(memory);
+  // Avoid losing the active comparison, expanded turns and keyboard focus
+  // on the trip back from the original question.
+  const version = memory?.report_version ? memory.scope + '/' + memory.report_version : '';
+  if (version && root.dataset.version === version) return;
+  root.dataset.version = version;
+  root.hidden = !items.length;
+  choices.replaceChildren();
+  body.replaceChildren();
+  if (!items.length) return;
+  const select = item => {
+    for (const button of choices.children) {
+      button.setAttribute('aria-pressed', String(button.dataset.target === item.target_key));
+    }
+    const row = textElement('div', '', 'change-heading');
+    row.dataset.status = item.status;
+    row.append(textElement('span', status(item), 'change-status'), textElement('strong', item.title));
+    const repeatLabel = window.AnswerComparison.repeatLabel(item);
+    if (repeatLabel) row.append(textElement('small', repeatLabel, 'local-repeat'));
+    const source = item.after;
+    if (source.question_id && item.status !== 'first_answer') {
+      const practice = homeButton('练这道题', () => openHomePractice(source.interview_id, source.question_id, practice));
+      practice.dataset.sourceInterview = source.interview_id;
+      practice.dataset.sourceQuestion = source.question_id;
+      row.append(practice);
+    }
+    body.replaceChildren(row, textElement('p', item.explanation, 'change-reading'), pair(item, {
+      questionButton: openGrowthPracticeButton,
+      roundName: source => {
+        const team = app.interviews.find(round => round.id === source.interview_id)?.application_team;
+        return [source.company, team || source.role, source.round_name].filter(Boolean).join(' · ');
+      },
+    }));
+    const earlier = window.AnswerComparison.history(memory).filter(change =>
+      change.target_key === item.target_key && change.after.date < item.after.date).reverse();
+    if (earlier.length) {
+      const details = textElement('details', '', 'change-more');
+      details.append(textElement('summary', '回看此前 ' + earlier.length + ' 次对照'));
+      for (const change of earlier) details.append(renderChangeItem(change, false));
+      body.append(details);
+    }
+  };
+  choices.hidden = items.length < 2;
+  for (const item of items) {
+    const button = homeButton(item.title, () => select(item));
+    button.dataset.target = item.target_key;
+    choices.append(button);
+  }
+  select(items.find(item => item.status !== 'first_answer') || items[0]);
+}
+
+// In the separate practice workspace the first visit starts on a historical
+// exercise that can be checked against a later interview. Drafts, a pinned
+// question and the last open round always take precedence.
+function showPracticeStart(reviewed, button) {
+  if (growthMemory?.scope !== 'practice') return;
+  const history = window.AnswerComparison.history(growthMemory);
+  const example = history.find(item => item.status === 'recurring' && item.after.question_id &&
+    reviewed.some(r => r.practice_case_id && r.id === item.after.interview_id) &&
+    history.some(later => later.target_key === item.target_key && later.before.interview_id === item.after.interview_id &&
+      later.status === 'first_answer'));
+  if (!example) return;
+  const source = example.after;
+  $('#home-kicker').textContent = '试答练习 · ' + source.company + ' · ' + source.round_name;
+  $('#home-headline').textContent = source.question;
+  $('#home-context').textContent = '这道题连续两场都卡在同一步。先自己答一遍，再对照后来那场的首答。';
+  button.textContent = '试答这道题';
+  button.onclick = () => openHomePractice(source.interview_id, source.question_id, button);
 }

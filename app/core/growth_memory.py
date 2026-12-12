@@ -14,7 +14,7 @@ from typing import Any, Dict, List
 
 from .action_validation import action_target, checked_observation, interview_day, practice_material, question_index
 from .coaching_evidence import practice_view
-from .conversion_formula import CONVERSION_OPENING, PER_VISIT, USER_OVER_VIEWS
+from .conversion_formula import USER_OVER_VIEWS, conversion_event, formula_observation
 from .round_changes import interview_changes
 from .demo_interview import distinct_interviews
 from .growth_comparison import is_only_measurement_limit
@@ -24,7 +24,7 @@ from .pm_skills import PM_SKILLS, PM_SKILL_DIMENSIONS, gap_tag_ids
 from .score_evidence import compare_dimensions, dimension_observations
 
 
-_ALGORITHM_VERSION = "growth-memory-1.7.0"
+_ALGORITHM_VERSION = "growth-memory-1.8.0"
 
 # Minimum difference on the shared rubric dimensions of the last two observations.
 _TREND_DELTA = 0.5
@@ -314,17 +314,17 @@ def _complete_conversion_sources(group, reviewed):
     by_question = defaultdict(list)
     for row in reviewed:
         for opening, (question, exchange) in question_index(row.get("transcript"), row["review"]).items():
-            topic = CONVERSION_OPENING.fullmatch(opening)
-            if not topic or not question.get("question_id"):
+            event = conversion_event(opening)
+            if not event or not question.get("question_id"):
                 continue
-            answers = [t for t in exchange if t["role"] == "candidate"]
-            first = [t for t in answers if t["stage"] == "first_answer"]
-            if len(first) != 1 or any(PER_VISIT.search(t["text"]) for t in answers):
-                continue
-            formula = USER_OVER_VIEWS.fullmatch(re.sub(r"\s+", "", first[0]["text"]))
-            if formula and formula["event"] == topic["event"]:
-                existing = verified_lines.get((row.get("id"), first[0]["line"]))
-                by_question[(practice_material(row), opening)].append((row, question, first[0], existing))
+            # Use the same whole exchange as the dated change and the exercise.
+            # A correction in the supplement must not be promoted to another
+            # unresolved instance just because the first line matched.
+            observation = formula_observation(event, exchange)
+            if observation and observation[0] == "recurring":
+                turn = observation[1]
+                existing = verified_lines.get((row.get("id"), turn["line"]))
+                by_question[(practice_material(row), opening)].append((row, question, turn, existing))
     for (_, opening), matches in by_question.items():
         # An earlier review must already have identified a definition gap on this
         # exact formula line. A shared question label alone cannot create a gap.
@@ -340,7 +340,7 @@ def _complete_conversion_sources(group, reviewed):
                 group["sources"].append(ref)
             ref.update(question_id=question["question_id"], stage="first_answer")
             if ref["interview_id"] != anchor["interview_id"]:
-                event = CONVERSION_OPENING.fullmatch(opening)["event"]
+                event = conversion_event(opening)
                 reason = f"回答{event}转化率时，首答用{event}人数除以页面访问或浏览次数。同一用户重复访问会被多次计入分母。"
                 group["_links"].append((ref, {"interview_id": anchor["interview_id"], "evidence": anchor["evidence"],
                                                "reason": reason, "confirmation_source": "checked_formula"}))

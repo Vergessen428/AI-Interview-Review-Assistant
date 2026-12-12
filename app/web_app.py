@@ -52,7 +52,36 @@ from core.task_store import TaskFailure, TaskRegistry
 
 
 WEB_ROOT = os.path.join(PROJECT_ROOT, "web")
-DATA_ROOT = os.path.realpath(os.environ.get("APP_DATA_DIR", os.path.join(PROJECT_ROOT, "data")))
+DEMO_ROOT = os.path.join(os.path.dirname(PROJECT_ROOT), "static_demo")
+# This route is public even on a password-protected instance. Never serve a
+# user-provided path (nor the data directory) as an example asset.
+DEMO_ASSETS = {
+    "index.html": "text/html",
+    **{name: "application/javascript" for name in (
+        "app.js", "demo_data.js", "casebook.js", "sample_review.js", "compare.js", "practice.js", "materials.js"
+    )},
+    "styles.css": "text/css", "compare.css": "text/css",
+    "autumn.svg": "image/svg+xml", "leaf.svg": "image/svg+xml",
+}
+
+
+def workspace_data_root(base, *, public_demo, practice):
+    """All stores, uploads, backups and task logs follow the same visibility boundary."""
+    base = os.path.realpath(base)
+    if public_demo:
+        return os.path.join(base, "public-demo")
+    if practice:
+        return os.path.join(base, "practice")
+    return base
+
+
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+DEMO_MODE = os.environ.get("APP_DEMO_MODE", "").strip().lower() in {"1", "true", "yes"}
+PRACTICE_WORKSPACE = not DEMO_MODE and os.environ.get("APP_PRACTICE_WORKSPACE") == "1"
+DATA_ROOT = workspace_data_root(
+    os.environ.get("APP_DATA_DIR") or os.path.join(PROJECT_ROOT, "data"),
+    public_demo=DEMO_MODE, practice=PRACTICE_WORKSPACE,
+)
 STORE = InterviewStore(os.path.join(DATA_ROOT, "interviews.json"))
 RESUME_STORE = ResumeStore(os.path.join(DATA_ROOT, "resumes.json"))
 RESEARCH_STORE = ResearchStore(os.path.join(DATA_ROOT, "research.json"))
@@ -64,9 +93,6 @@ MAX_RESUME_FILE_BYTES = 25 * 1024 * 1024
 ALLOWED_AUDIO_TYPES = {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/ogg", "audio/webm"}
 ALLOWED_RESUME_TYPES = {"application/pdf", "image/png", "image/jpeg", "image/webp"}
 
-load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
-
-DEMO_MODE = os.environ.get("APP_DEMO_MODE", "").strip().lower() in {"1", "true", "yes"}
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCK_SECONDS = 60
 DEFAULT_API_RATE_LIMIT = 120
@@ -123,12 +149,9 @@ TASKS = TaskRegistry(
 
 def seed_demo_data() -> None:
     """In demo mode, make sure a visitor lands on a fully worked example."""
-    if not DEMO_MODE:
+    if not (PRACTICE_WORKSPACE or DEMO_MODE) or startup_recovery_status().get("recovery_required"):
         return
-    if startup_recovery_status().get("recovery_required"):
-        return
-    if not STORE.records():
-        STORE.load_demo(sample_reviewed_interview())
+    STORE.seed_practice_archive()
 
 
 def redact_company_for_model(value: Any, company: str) -> Any:
@@ -653,7 +676,7 @@ class AssistantHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "applications": STORE.workspace()["applications"]})
             return
         if path == "/api/interviews":
-            self.send_json({"ok": True, **STORE.workspace()})
+            self.send_json({"ok": True, "practice_workspace": PRACTICE_WORKSPACE, **STORE.workspace()})
             return
         if path == "/api/resumes":
             self.send_json({"ok": True, "resumes": RESUME_STORE.list()})
@@ -743,8 +766,21 @@ class AssistantHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json({"ok": True, "research": record})
             return
+        if path == "/demo" or (DEMO_MODE and path == "/"):
+            self.send_response(302)
+            self.send_header("Location", "/demo/")
+            self.end_headers()
+            return
         if path in ("/", "/index.html"):
             self.send_file(os.path.join(WEB_ROOT, "index.html"), "text/html; charset=utf-8")
+            return
+        if path.startswith("/demo/"):
+            asset = path[len("/demo/"):] or "index.html"
+            if asset not in DEMO_ASSETS:
+                self.send_error(404, "Not found")
+                return
+            self.send_file(os.path.join(DEMO_ROOT, asset), DEMO_ASSETS[asset] + "; charset=utf-8",
+                           offer_workbench=(asset == "index.html" and not DEMO_MODE))
             return
         static_types = {
             "/app.js": "application/javascript; charset=utf-8",
@@ -1597,13 +1633,17 @@ class AssistantHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
-    def send_file(self, path: str, content_type: str) -> None:
+    def send_file(self, path: str, content_type: str, *, offer_workbench: bool = False) -> None:
         if not os.path.isfile(path):
             self.send_error(404, "Static file not found")
             return
         with open(path, "rb") as handle:
             body = handle.read()
+        if offer_workbench:
+            # The standalone file and the public demo have no writable destination.
+            body = body.replace(b'id="return-app" hidden', b'id="return-app"', 1)
         self.send_response(200)
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1612,6 +1652,7 @@ class AssistantHandler(BaseHTTPRequestHandler):
     def send_json(self, payload: Dict[str, Any], status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

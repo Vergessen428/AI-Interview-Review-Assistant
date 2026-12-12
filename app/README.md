@@ -30,6 +30,9 @@ app/
     research_grounding.py
     audio_transcription.py
     interview_store.py
+    practice_cases.py   # 练习档案身份和岗位归属
+    practice_replay.py  # 核对合成原稿、历史复盘和逐题引文
+    round_changes.py    # 首答、追问、补答之间的跨场对照
     resume_store.py
     research_store.py
     growth_memory.py
@@ -37,6 +40,7 @@ app/
   web/                # 前端（原生 HTML/CSS/JS，无构建步骤）
   data/               # 本地 JSON 数据（gitignore）
 tests/                # 单元测试
+static_demo/          # 演示资产和工作台共用的原话对照组件，部署时保留
 docs/                 # 项目文档与界面截图（与运行无关）
 ```
 
@@ -45,7 +49,7 @@ docs/                 # 项目文档与界面截图（与运行无关）
 需要 Python 3.12+（仅标准库，无第三方依赖）。
 
 ```bash
-cp app/.env.example app/.env      # 填入 GEMINI_API_KEY
+test -f app/.env || cp app/.env.example app/.env   # 按需填入自己的模型密钥
 python3 -B app/web_app.py
 ```
 
@@ -53,6 +57,18 @@ python3 -B app/web_app.py
 
 本地回环地址不设访问口令时直接进入工作台；设置 `APP_ACCESS_TOKEN` 后需在登录框输入相同口令。
 绑定到 `0.0.0.0` 或其他非回环地址时，非 Demo 模式必须设置 `APP_ACCESS_TOKEN`，否则服务会拒绝启动。
+
+### 查看和练习
+
+本机服务的 [三轮回放](http://127.0.0.1:8765/demo/) 使用合成档案。想直接重练五场原题，另开终端运行以下命令。
+
+```bash
+APP_PRACTICE_WORKSPACE=1 python3 -B app/web_app.py --host 127.0.0.1 --port 8767
+```
+
+个人资料默认保存在 `app/data/`，独立练习保存在其 `practice/` 子目录。可以设置 `APP_DATA_DIR` 更改根目录。新建练习目录首次载入五场，重复启动不会覆盖试答。无需密钥也能查看原话、重练和保存。模型状态「已配置」只表示检测到配置。
+
+如果打开 `APP_DEMO_MODE=1`，根路径转到静态回放，API 只读取单独的 `public-demo/` 目录，访客可以公开读取该目录。此设置优先于独立练习。不要向公开模式写入个人资料。
 
 ### 多模型兜底
 

@@ -77,6 +77,20 @@ class RoundChangesTests(unittest.TestCase):
         self.assertEqual(pattern["latest_observation"]["source"]["interview_id"], third)
         self.assertEqual(pattern["latest_observation"]["source"]["stage"], "first_answer")
 
+    def test_corrected_formula_is_prompted_not_an_unresolved_repeat(self):
+        self.personal = True
+        self.upload("a-growth-r1", gap=True)
+        text = self.cases["a-growth-r2"]["transcript"].replace(
+            "总浏览量。", "总浏览量。\n面试官追问：一个人反复访问呢？\n"
+            "候选人：我用七天内成功报名的去重用户数，除以打开活动页的去重用户数。")
+        second = self.upload("a-growth-r2", text)
+        _, response = self.api.request("GET", "/api/growth-memory?scope=personal")
+        memory = response["memory"]
+        item = next(x for x in memory["interview_changes"][second] if x["target_key"] == "user-conversion:报名")
+        self.assertEqual((item["status"], item["after"]["line"]), ("prompted", 8))
+        gap = next(x for x in memory["recurring_gaps"] if x["gap_key"] == "metrics_experiment__definition")
+        self.assertEqual((gap["status"], gap["interview_count"]), ("single", 1))
+
     def test_same_case_prompted_absent_and_ambiguous(self):
         self.personal = True
         self.upload("a-growth-r1", gap=True)

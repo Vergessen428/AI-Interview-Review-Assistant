@@ -1,88 +1,259 @@
-import { chromium } from "playwright";
-import { mkdir } from "node:fs/promises";
+// Exercise what a visitor actually sees. The same interactions must work
+// without the Python app, without credentials and with HTTP fully disabled.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdir, readFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
+import path from 'node:path';
 
-const baseUrl = process.env.STATIC_DEMO_URL || "http://127.0.0.1:8766/";
-const browser = await chromium.launch({ headless: true });
-const checks = {};
+const {chromium} = createRequire(import.meta.url)('playwright');
+const base = process.env.STATIC_DEMO_URL || 'http://127.0.0.1:8766/';
+const out = process.env.ARTIFACTS || 'artifacts';
+await mkdir(out, {recursive:true});
+const standalone = path.resolve(out, 'Autumn-PM-Coach.html');
+execFileSync('python3', ['-B', 'scripts/bundle_static_demo.py', standalone, '--kit']);
+const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
+const errors = [];
+const badRequests = [];
 
-async function mustContain(page, selector, value) {
-  // A visible panel may still show the previous request while the new data loads.
-  await page.locator(selector).filter({ hasText: value }).waitFor({ state: "visible" });
+async function visit(url, width, height) {
+  const offline = url.startsWith('file:');
+  const page = await browser.newPage({viewport:{width,height}, offline});
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', event => { if (event.type() === 'error') errors.push(event.text()); });
+  page.on('response', response => { if (!response.ok()) errors.push(response.url()); });
+  page.on('request', request => {
+    const target = new URL(request.url());
+    if (['file:', 'data:'].includes(target.protocol)) return;
+    if (offline || target.origin !== new URL(url).origin || request.method() !== 'GET' ||
+        target.pathname.startsWith('/api/') || ['xhr','fetch'].includes(request.resourceType())) {
+      badRequests.push(request.url());
+    }
+  });
+  await page.goto(url);
+  await page.locator('#comparison .ac-before').waitFor();
+  assert.equal(await page.locator('#return-app').isVisible(), false, 'Standalone demos must not offer a workbench');
+  return page;
+}
+
+const shot = (page, name, fullPage=false) => page.screenshot({path:path.join(out,name+'.png'), fullPage});
+const visible = (page, selector, text) => page.locator(selector).filter({hasText:text}).first().waitFor();
+async function fits(page) {
+  const layout = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+  assert.ok(layout[0] <= layout[1], page.url() + ' overflow ' + layout);
+}
+async function compareAndPractice(page) {
+  assert.equal(await page.locator('.nav a:visible').count(), 4);
+  assert.equal(await page.locator('.job').count(), 3);
+  assert.equal(await page.locator('#round-list a').count(), 5);
+  assert.equal(await page.locator('.job').first().locator('a').count(), 3);
+  await visible(page, '.ac-before .is-key', '补答 · 第 4 行');
+  await visible(page, '.ac-after .is-key', '首答 · 第 2 行');
+  await page.locator('.ac-before .ac-link').click();
+  await visible(page, '#modal .cited', '随机分组');
+  assert.equal(await page.locator('#modal .turn').count(),4);
+  await page.locator('#modal a.primary').click();
+  await visible(page, '#page-title', '一面');
+  await page.locator('#back').click();
+  await page.locator('#lesson a').click();
+  await visible(page, '.ac-question', '2 场、2 处');
+  await page.locator('#try').click();
+  await page.locator('.choices label').first().click();
+  await page.locator('#attempt [type=submit]').click();
+  await visible(page, '#feedback.retry', '分母应为 1');
+  await page.locator('#visit-slider').press('End');
+  await visible(page, '#per-view', '10%');
+  await visible(page, '.counterexample strong', '100%');
+  await page.locator('#retry').click();
+  await page.locator('.choices label').nth(1).click();
+  await page.locator('#attempt [type=submit]').click();
+  await visible(page, '#feedback.right', '同一人重复访问只计一次');
+  await page.locator('#feedback a').click();
+  await visible(page, '.ac-after .is-key', '去重用户数');
+  await page.locator('#try').click();
+  await page.locator('#attempt textarea').fill('保留原分组，送达另算。');
+  await page.locator('#attempt [type=submit]').click();
+  await visible(page, '#feedback', '补答 · 第 6 行');
+  await page.keyboard.press('Escape');
+  await page.locator('#back').click();
+  await page.locator('#try').click();
+  await visible(page, '#feedback.right', '按用户算');
+  await page.locator('#close').click();
+  await page.reload();
+  await page.locator('#try').click();
+  assert.equal(await page.locator('#attempt :checked').count(),0);
+  await page.keyboard.press('Escape');
+  await fits(page);
+}
+
+async function verifyCasebook(page) {
+  const primary = page.locator('#round-list a');
+  for (let i = 0; i < 5; i++) {
+    await primary.nth(i).click();
+    assert.equal(await page.locator('.question-list a').count(), 5);
+    for (let q=0; q<5; q++) {
+      await page.locator('.question-list a').nth(q).click();
+      await visible(page, '.answer .eyeline', '第 ' + (q+1) + ' 题');
+      const line = await page.locator('.answer .cited p').textContent();
+      await page.locator('.assessment .source').click();
+      await visible(page, '#modal .target', line);
+      await page.locator('#close').click();
+    }
+    await page.locator('.tabs a').last().click();
+    assert.equal(await page.locator('.skill-choice').count(), 6);
+    assert.equal(await page.locator('.jd .source').count(),2);
+    for (let k=0; k<6; k++) {
+      await page.locator('.skill-choice').nth(k).click();
+      const current = page.locator('.skill-score:visible');
+      assert.ok(await current.locator('.dimension-row').count() > 0);
+      assert.equal(await current.locator('.dimension-row .source').count(), await current.locator('.dimension-row').count());
+    }
+    await fits(page);
+  }
+  await primary.nth(1).click();
+  const list = page.locator('.question-list a');
+  await list.nth(1).click();
+  await page.locator('#try').click();
+  await page.locator('#attempt textarea').fill('只属于二面的第二题');
+  await page.keyboard.press('Escape');
+  await list.nth(0).click();
+  await page.locator('#try').click();
+  assert.equal(await page.locator('#attempt textarea').inputValue(), '');
+  await page.keyboard.press('Escape');
+  await list.nth(1).click();
+  await page.locator('#try').click();
+  assert.equal(await page.locator('#attempt textarea').inputValue(), '只属于二面的第二题');
+  await page.keyboard.press('Escape');
+  await page.locator('.tabs a').last().click();
+  await visible(page, '.skill-score:visible', '总浏览量');
+  await shot(page, 'score-evidence');
+  await page.locator('#full-text').click();
+  const download = page.waitForEvent('download');
+  await page.locator('#modal a[download]').click();
+  const downloaded = await readFile(await (await download).path(),'utf8');
+  assert.equal(downloaded, (await readFile('app/web/cases/a-growth-r2.txt','utf8')).trim());
+  await page.keyboard.press('Escape');
+}
+
+async function verifyGrowth(page) {
+  await page.locator('[data-view=growth]').click();
+  const periods = page.locator('.periods a');
+  await periods.first().click();
+  await visible(page, '#observations .eyeline', '反复出现 · 2 场、2 处');
+  assert.equal(await page.locator('#content [data-round=a-growth-r3]').count(),0);
+  assert.doesNotMatch(await page.locator('#observations').innerText(), /每组都用七天|11\.15/);
+  await shot(page, 'growth-before');
+  await periods.nth(1).click();
+  await visible(page, '#observations .eyeline', '此前同一问题');
+  assert.equal(await page.locator('#observations [data-status=first_answer]').count(), 2);
+  assert.equal(await page.locator('.boundary').count(),0);
+  const after = await page.locator('#observations').innerText();
+  await periods.last().click();
+  assert.equal(await page.locator('#observations').innerText(),after);
+  assert.equal(await page.locator('.boundary a').count(),2);
+  await visible(page, '.boundary', '次日留存');
+  await page.locator('#show-task-source').click();
+  await visible(page, '#modal .cited', '补答 · 第 11 行');
+  await page.keyboard.press('Escape');
+  await page.locator('#try').click();
+  await page.locator('#attempt textarea').fill('先比较可比的试点人群，再按退订损失区间判断。');
+  await page.locator('#attempt [type=submit]').click();
+  await visible(page, '#feedback', '补答 · 第 11 行');
+  await page.keyboard.press('Escape');
+  await page.locator('.boundary a').last().click();
+  await visible(page,'.answer h2','次日留存');
+  await page.locator('#back').click();
+  await page.locator('.boundary').waitFor();
+  await fits(page);
+}
+
+async function verifyAdjacentTabs(page) {
+  await page.locator('[data-view=resume]').click();
+  await page.locator('[data-claim=hypothesis]').click();
+  await visible(page, '#resume-feedback', '假设');
+  assert.equal(await page.locator('.resume-draft').isVisible(), false);
+  await page.locator('[data-claim=evidence]').click();
+  await visible(page, '.resume-draft', '运营');
+  await page.locator('#open-scenario').click();
+  await visible(page,'#modal .target','面试官');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-view=research]').click();
+  await visible(page,'#search-meta','site:xiaohongshu.com');
+  await page.locator('#discover-button').click();
+  assert.equal(await page.locator('#agent-trace').isVisible(),false);
+  await page.locator('#agent-button').click();
+  await visible(page, '#agent-trace', '停止收录');
+  await visible(page, '.flag', '待确认');
+  await visible(page, '.research-screening', '未知');
+  await page.locator('#about').click();
+  await page.locator('#modal a[href="#materials"]').click();
+  await page.locator('#review-button').click();
+  await visible(page, '#notes-result', '还需 1 场');
+  await page.locator('[data-skill=execution_collaboration]').click();
+  await visible(page, '.skill-score:visible','缺少双方确认范围的过程');
+  await page.locator('.skill-score:visible .source').first().click();
+  await visible(page,'#modal .target','运营想多做活动入口');
+  await page.keyboard.press('Escape');
+  await page.locator('#note-questions').click();
+  assert.equal(await page.locator('#note-questions-panel .note-question').count(), 3);
+  await page.locator('[data-note="1"]').fill('示例联系 test@example.org');
+  await visible(page, '#sensitive-warning', '邮箱');
+  await page.locator('#collect').click();
+  assert.ok(await page.locator('#review-button').isDisabled());
+  assert.ok(await page.locator('#notes-result').isHidden());
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#reset-note').click();
+  assert.ok(await page.locator('#review-button').isEnabled());
+  await page.locator('#transcript-file').setInputFiles({
+    name:'transcript.txt', mimeType:'text/plain', buffer:Buffer.from('我的合成练习内容')
+  });
+  await page.waitForFunction(() => document.querySelector('textarea[name=transcript]').value === '我的合成练习内容');
+  assert.ok(await page.locator('#review-button').isDisabled());
+  await fits(page);
 }
 
 try {
-  await mkdir("artifacts", { recursive: true });
-  const desktop = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-  await desktop.goto(baseUrl, { waitUntil: "networkidle" });
-  await desktop.locator("#load-demo").click();
-  await mustContain(desktop, "body", "产品判断");
-  await mustContain(desktop, "body", "业务与岗位理解");
-  const expectedScore = await desktop.evaluate(() => window.AUTUMN_SAMPLE_REVIEW.interview.review.score_summary.coach_score);
-  await mustContain(desktop, ".score-summary", `${expectedScore}/100`);
-  const execution = desktop.locator(".skill-score").filter({ has: desktop.getByText("推进与协作", { exact: true }) });
-  await execution.locator(".score-basis > summary").click();
-  const tradeoff = execution.locator(".dimension-row").filter({ hasText: "资源取舍" });
-  await tradeoff.locator(".score-source > summary").click();
-  await mustContain(desktop, ".score-source[open] p", "运营想多做活动入口、开发觉得时间不够");
-  await mustContain(desktop, ".dimension-row", "缺少双方确认范围的过程");
-  checks.review = true;
+  const desktop = await visit(base,1440,950);
+  await shot(desktop,'static-demo-desktop',true);
+  await compareAndPractice(desktop);
+  await verifyCasebook(desktop);
+  await verifyGrowth(desktop);
+  await verifyAdjacentTabs(desktop);
+  await desktop.close();
 
-  await desktop.locator('[data-view="growth-view"]').click();
-  await mustContain(desktop, '#growth-empty', '还需 1 场');
-  const reportStatus = await desktop.evaluate(async () => {
-    const response = await fetch('/api/growth-report', {method:'POST'});
-    return [response.status, (await response.json()).code];
-  });
-  if (reportStatus.join() !== '400,insufficient_reviews') throw Error('Single-round report gate failed');
-  await desktop.locator('#memory-summary .memory-source').click();
-  await mustContain(desktop, '#review-content', '推进与协作');
-  checks.growthSources = true;
+  const file = await visit(pathToFileURL(standalone).href,1280,720);
+  assert.ok(await file.locator('#lesson .primary').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await compareAndPractice(file);
+  await file.close();
 
-  await desktop.locator('[data-view="research-view"]').click();
-  await desktop.locator("#discover-platform").selectOption("xiaohongshu");
-  await desktop.locator("#discover-company").fill("示例科技");
-  await desktop.locator("#discover-topic").fill("指标与项目深挖");
-  await desktop.locator("#discover-button").click();
-  await desktop.locator("#search-meta").waitFor({ state: "visible" });
-  await mustContain(desktop, "#search-meta", "site:xiaohongshu.com");
-  await mustContain(desktop, "#discovery-results", "manual_check_required");
-  checks.xiaohongshuPreview = true;
-
-  await desktop.locator("#agent-button").click();
-  await desktop.locator("#agent-trace").waitFor({ state: "visible" });
-  await mustContain(desktop, "#agent-trace", "不联网");
-  checks.agentTrace = true;
-
-  await desktop.locator('[data-view="review-view"]').click();
-  await desktop.locator("#note-questions").click();
-  await desktop.locator("#note-questions-panel .note-question").first().waitFor({ state: "visible" });
-  const questionCount = await desktop.locator("#note-questions-panel .note-question").count();
-  if (questionCount < 1) throw new Error("JD-to-question handoff produced no questions");
-  await mustContain(desktop, "#note-questions-panel", "公开线索");
-  await desktop.locator("#review-button").click();
-  await mustContain(desktop, "#toast", "静态 Demo");
-  checks.jdQuestionHandoff = questionCount;
-  checks.readOnlyWrite = true;
-  await desktop.screenshot({ path: "artifacts/static-demo-desktop.png", fullPage: true });
-
-  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  await mobile.goto(baseUrl, { waitUntil: "networkidle" });
-  const layout = await mobile.evaluate(() => {
-    const overflow = document.body.scrollWidth > window.innerWidth + 1;
-    const overflowingText = [...document.querySelectorAll("button,h1,h2,h3,h4,p,strong,span")]
-      .filter((element) => {
-        const rect = element.getBoundingClientRect();
-        return rect.width > 0 && rect.right > window.innerWidth + 1;
-      }).length;
-    return { viewport: window.innerWidth, bodyWidth: document.body.scrollWidth, overflow, overflowingText };
-  });
-  if (layout.overflow || layout.overflowingText) {
-    throw new Error(`mobile overflow: ${JSON.stringify(layout)}`);
+  const mobile = await visit(base,390,844);
+  await shot(mobile,'static-demo-mobile',true);
+  for (const width of [390,320,768,1024]) {
+    await mobile.setViewportSize({width,height:844});
+    await mobile.locator('.brand').click();
+    await fits(mobile);
+    if (width <= 900) await mobile.locator('#archive-toggle').click();
+    await mobile.locator('#round-list [data-round=a-growth-r2]').click();
+    await fits(mobile);
+    await mobile.locator('.tabs a').last().click();
+    await fits(mobile);
+    for (const tab of ['growth','research','resume']) {
+      await mobile.locator('[data-view=' + tab + ']').click();
+      await fits(mobile);
+    }
   }
-  checks.mobile = layout;
-  await mobile.screenshot({ path: "artifacts/static-demo-mobile.png", fullPage: true });
-
-  console.log(JSON.stringify({ ok: true, checks }));
+  await mobile.close();
+  assert.deepEqual(badRequests, []);
+  assert.deepEqual(errors, []);
+  console.log('Five cases, 25 questions, 30 skill panels, three report cutoffs, practice, notes and offline navigation passed.');
+} catch (error) {
+  for (const context of browser.contexts()) for (const page of context.pages()) {
+    console.error('Page:', page.url(), errors, badRequests);
+    await shot(page,'failure').catch(()=>{});
+  }
+  throw error;
 } finally {
   await browser.close();
 }

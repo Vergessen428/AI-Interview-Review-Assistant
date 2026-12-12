@@ -1,39 +1,21 @@
 # 部署到 Render
 
-Render 是可选的后端部署方案。当前公开展示建议使用 `static_demo/` 的 Hugging Face Static
-Space；如果 Render 当前不可用，不影响静态展示。
+分享合成练习可以直接托管 [static_demo/](static_demo/) 或发送单文件。以下说明适用于需要 HTTP 后端的部署。方案是否可用、休眠和存储规则以部署时的服务设置为准。
 
----
+## 公开演示
 
-## 方案一：免费展示 demo
+仓库的 [render.yaml](render.yaml) 使用 `APP_DEMO_MODE=1`。根路径会打开 `/demo/`，访客在页面上重答、看证据、切换报告时间，刷新后清空输入。提交分支不会自动更新未绑定该分支的服务。
 
-用 Render 免费层 + demo 模式。访客免密只读浏览、打开就能看到一份带完整复盘的示例；
-保存 / AI 调用 / 联网搜索需要管理口令（只有你有）。数据不持久，但 demo 模式每次启动会
-自动重新灌入示例，所以重启也不影响展示。**0 成本。**
+1. 创建 Blueprint，选择 `Vergessen428/AI-Interview-Review-Assistant` 和需要部署的分支。确认构建读取该分支的 `render.yaml`。
+2. 按需在平台配置 `APP_ACCESS_TOKEN` 和 `GEMINI_API_KEY`，密钥只填入环境设置。静态回放本身不需要模型。非演示模式对外监听需要口令。
+3. 部署后先访问 `/healthz`，再从根路径查看三轮回放和五场档案。若要检查后端工作台，可打开 `/index.html`。
+4. 公开模式使用 `APP_DATA_DIR/public-demo/`，首次创建示例档案时装入五场。重启不会覆盖已有目录。若磁盘临时分配，实例替换后无法保证保留修改。
 
-### 步骤
+**开启公开模式后，访客可读示例 API。** 管理口令只限制写入，禁止写入私人转写、简历、备份等敏感材料。升级时原根目录中的档案仍然保留，公开模式不会自动迁移这些资料。
 
-1. 代码已在 GitHub 仓库（`Vergessen428/project_resume`）。
-2. 登录 [render.com](https://render.com) → **New → Blueprint** → 选这个仓库，Render 会
-   自动读 `render.yaml`（已配置为 `plan: free` + `APP_DEMO_MODE=1`）。
-3. 创建时填两个环境变量（`sync: false`，不入 Git）：
-   - `GEMINI_API_KEY`：你的 Gemini key（建议用吊销重建后的新 key）
-   - `APP_ACCESS_TOKEN`：一个只有你知道的管理口令。访客不需要它就能看，只有你要写入/生成时才用。
+## 个人工作台与持久化
 
-`render.yaml` 会绑定 `0.0.0.0`。非 Demo 模式若缺少 `APP_ACCESS_TOKEN`，服务会直接拒绝启动；这是故意的 fail-closed 保护，不要通过删除口令变量来绕过。
-4. 创建服务，等构建完成，得到 `https://autumn-pm-coach-xxxx.onrender.com`。
-5. 把这个网址直接发给面试官——**打开即用，无需登录，能看到完整复盘示例**。
-
-### 免费层的两个限制（可接受）
-- **冷启动**：15 分钟无访问会休眠，下次打开等 ~50 秒。发链接时可提一句"首次打开稍慢"。
-- **数据不持久**：访客的任何改动、重启都会清空——但这正是 demo 想要的（永远回到干净示例）。
-
----
-
-## 方案二：付费持久化
-
-如果哪天你想把它当成自己在线用的工具（而不只是 demo），需要持久磁盘保存数据，改用付费
-Starter 套餐（约 $7/月）。把 `render.yaml` 改成：
+个人使用时关闭公开演示模式，设置独立的访问口令并配置可写持久盘。例如可以这样调整 `render.yaml`。
 
 ```yaml
 services:
@@ -51,7 +33,7 @@ services:
     envVars:
       - key: APP_DATA_DIR
         value: /var/data                # 数据存到持久盘
-      - key: APP_ACCESS_TOKEN           # 不开 demo，全站需口令
+      - key: APP_ACCESS_TOKEN           # 不开 demo，档案 API 需口令
         sync: false
       - key: GEMINI_API_KEY
         sync: false
@@ -61,10 +43,10 @@ services:
         value: gemini,openai,deepseek,openrouter,custom
 ```
 
-关键区别：付费方案**不设** `APP_DEMO_MODE`（全站需口令，保护你的真实数据），并挂持久盘。
+个人工作台的档案 API 受口令保护。`/demo/` 保持公开，只提供仓库自带的静态合成材料。
 
 > 提示：自己日常用其实直接本地 `python3 -B app/web_app.py` 最省事，数据就在本机
-> `app/data/`。方案二只在你需要"随时随地在线访问自己的真实记录"时才有必要。
+> `app/data/`。使用在线服务前请先确认访问权限和数据保存位置。
 
 ---
 
@@ -76,7 +58,7 @@ services:
 
 ## 说明
 
-- `/healthz` 公开且不含任何数据；`/api/*` 的读写权限由 `APP_ACCESS_TOKEN` 和 `APP_DEMO_MODE`
+- `/healthz` 公开，返回恢复及运行状态；`/api/*` 的读写权限由 `APP_ACCESS_TOKEN` 和 `APP_DEMO_MODE`
   共同决定（详见 `docs/design/PROJECT_OVERVIEW.md` 安全模型一节）。
 - 口令校验有 per-IP 限流：连续失败 5 次锁定 60 秒。
 - `/api/*` 另有默认每来源 IP 每分钟 120 次的请求限流，可用 `APP_RATE_LIMIT_PER_MINUTE`

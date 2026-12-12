@@ -1,44 +1,20 @@
-# 部署到 Hugging Face Spaces
+# 展示秋招助手
 
-> 重要：Hugging Face 现在**只有 Static Space 免费**，Docker / Gradio Space 需要付费 PRO。
-> 所以免费展示走**方案一（静态版）**；需要实时 AI 的完整版走**方案二（Docker，付费）**。
+演示文件可以在本机直接打开。需要托管时，静态版和带后端的工作台分开部署。账号权限、资源和费用以创建服务时显示的信息为准。
 
----
+## 发布静态回放
 
-## 方案一：免费静态展示版（推荐，0 成本）
+1. 在仓库根目录运行 `python3 -B scripts/static_demo_http_smoke.py`，检查静态资源和公开模式。只需要一个离线文件时运行 `python3 -B scripts/bundle_static_demo.py`，直接打开 `artifacts/Autumn-PM-Coach.html`。
+2. 在 [Hugging Face Spaces](https://huggingface.co/new-space) 选择 Static。只分享合成材料时，可根据需要设置可见性。
+3. 把 [static_demo/](static_demo/) **目录中的文件**上传至 Space 根目录，保留同层路径。包括入口 HTML、全部 JS、CSS、两份 SVG 和带 `sdk: static` 的 [README](static_demo/README.md)。不要把仓库、个人数据、密钥或本地配置一起上传。
+4. 在发布后的 App 打开任意完整问答。选「再看报名率」并核对一个答案，切换成长报告截止时间，检查二面「指标与实验」的第 6 行原文。直接访问或刷新带 `#growth/2` 的地址，应保留截止时间。
 
-用 `static_demo/` 这个纯前端目录，传到 HF **免费 Static Space**。访客打开就能看到“诊断总结 → 短期训练 → 长期记忆”的完整路径；按钮返回带 `demo_only` 的预置只读轨迹，不联网、不调用模型、不写入资料库。公开搜索和 Agent 都展示 JD 驱动的查询、公开页读取尝试、初筛和人工确认状态，不连接真实小红书。
+静态版展示合成案例、历史模型评语和本地试答，不会保存访客数据或发起在线复盘。发布新版本时需同步更新完整目录，GitHub 开发分支本身不会替换这个站点。
 
-### 步骤
+## 运行带后端的工作台
 
-1. 登录 [huggingface.co](https://huggingface.co)。
-2. [huggingface.co/new-space](https://huggingface.co/new-space)：
-   - Space name：如 `autumn-pm-coach`
-   - **SDK：选 Static**
-   - Visibility：**Public**
-   - Create。
-3. 上传文件：进 Space → **Files** → **Add file → Upload files**，把 `static_demo/` 里的
-   **6 个文件**传到 Space 根目录：
-   - `index.html`
-   - `app.js`
-   - `demo_data.js`
-   - `sample_review.js`（由仓库根目录运行 `python3 scripts/export_static_sample.py` 生成）
-   - `styles.css`
-   - `README.md`（它顶部的 `sdk: static` frontmatter 是 HF 识别所必需）
+需要录入、持久保存或新生成复盘时，使用仓库根目录的 [Dockerfile](Dockerfile)。示例镜像使用 Python 3.12，监听 7860。Docker Space 单独使用带 `sdk: docker` 的 README。不要把本机 `app/.env`、档案或备份上传到仓库。
 
-   > 注意是把 `static_demo/` 里的文件传到 **Space 根目录**，不要把 `static_demo` 文件夹本身传进去。
-4. Commit。Space 会自动构建，几秒后状态变 **Running**。
-5. 打开顶部的 **App**，得到公开地址 `https://你的用户名-autumn-pm-coach.hf.space`，发给面试官。
-
-静态版不会休眠、秒开、永远免费。静态候选明确是合成演示数据，不对应真实小红书原帖；真实后端才会尝试读取限定平台的公开 HTML，遇到脚本壳或访问限制会保留待确认。演示数据还会展示 `scored_by`、outcome 样本边界、短期训练和长期记忆的降级状态。缺点：没有实时 AI 生成（但演示看的就是做好的诊断，够用）。
-
----
-
-## 方案二：Docker 完整版（付费 PRO，带实时 AI）
-
-如果你订阅了 HF PRO（可创建 Docker Space），就能跑带后端和实时 Gemini 的完整版。
-本仓库已备好根目录 `Dockerfile`（`python:3.12-slim`，暴露 7860 端口）。在 HF 建一个
-**Docker** Space，把仓库内容传上去；Space 需要 `sdk: docker` 的 README frontmatter，
-可在 Space 内单独维护一份带该 frontmatter 的 `README.md`（与本仓库根 README 分开），
-避免污染 GitHub 主页展示。记得在 Space 的 Settings → Secrets 里配 `GEMINI_API_KEY`
-与 `APP_ACCESS_TOKEN`。
+- 个人工作台应关闭 `APP_DEMO_MODE`，在部署环境设置 `APP_ACCESS_TOKEN`。使用实时生成功能时，通过 Secrets 提供模型密钥，例如 `GEMINI_API_KEY`。将 `APP_DATA_DIR` 指向可写的持久目录，并确认备份策略。
+- 如果开启 `APP_DEMO_MODE=1`，访客可公开读取 `public-demo/` 的示例档案，根路径直接打开静态回放。即使配置了写入口令，这个目录也只应存放公开合成数据。
+- 想展示而不处理访客输入时，用上面的静态目录即可。

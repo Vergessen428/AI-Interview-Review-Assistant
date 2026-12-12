@@ -2,8 +2,10 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 
 import test_api_contract as api
 
@@ -15,6 +17,7 @@ class PracticeCaseImportTests(unittest.TestCase):
         self.addCleanup(contract.tearDown)
         self.request = contract.request
         self.archive = Path(contract.interviews.path)
+        self.store = contract.interviews
         folder = Path(api.ROOT) / "app" / "web" / "cases"
         catalog = json.loads((folder / "catalog.json").read_text())
         self.payloads = {
@@ -115,3 +118,108 @@ class PracticeCaseImportTests(unittest.TestCase):
         saved = data["interview"]
         self.assertEqual(saved["application_id"], first["application_id"])
         self.assertNotEqual(saved["id"], first["id"])
+
+    def test_reviewed_practice_uses_checked_archive_and_normal_growth_route(self):
+        positions, ids = set(), []
+        with patch.object(api.web_app, "build_model") as provider:
+            for key, case in self.payloads.items():
+                payload = {**case, "include_practice_review": True, "review": {"summary": "客户端伪造"}}
+                status, response = self.request("POST", "/api/interviews", payload)
+                self.assertEqual(status, 201, str(response)[:160])
+                interview = response["interview"]
+                positions.add(interview["application_id"])
+                ids.append(interview["id"])
+                detail = self.request("GET", "/api/interviews/" + ids[-1])[1]["interview"]
+                review = detail["review"]
+                self.assertEqual(review["review_origin"], "practice_replay")
+                self.assertNotEqual(review["summary"], payload["review"]["summary"])
+                self.assertEqual(len(review["questions"]), 5)
+                self.assertTrue(all(q["first_answer_source"] and q["advice_id"] and q["evidence_source"]
+                                    for q in review["questions"]))
+                self.assertEqual(len(review["skill_diagnosis"]), 6)
+                self.assertIn(review["action_plan"][0]["coaching_check"]["question_id"],
+                              [q["question_id"] for q in review["questions"]])
+                self.assertEqual(self.request("POST", "/api/interviews", payload)[0], 409)
+            self.assertEqual(len(positions), 3)
+            status, data = self.request("GET", "/api/growth-memory?scope=practice")
+            self.assertEqual(status, 200)
+            memory = data["memory"]
+            self.assertEqual(memory["reviewed_interviews"], 5)
+            self.assertEqual({r["id"] for r in memory["timeline"]}, set(ids))
+            personal = self.request("GET", "/api/growth-memory?scope=personal")[1]["memory"]
+            self.assertEqual(personal["reviewed_interviews"], 0)
+            provider.assert_not_called()
+            provider.return_value.complete.return_value = '{"summary":"本次使用替身模型"}'
+            status, result = self.request("POST", "/api/growth-report", {"scope":"practice"})
+            self.assertEqual(status, 200, str(result)[:160])
+            provider.return_value.complete.assert_called_once()
+            prompt = provider.return_value.complete.call_args.args[0]
+            for phrase in ("怎么判断报名增长", "排除它的影响", "比较实验组和对照组的报名率", "总浏览量"):
+                self.assertIn(phrase, prompt, phrase)
+            self.assertNotIn("客户端伪造", prompt)
+            self.assertEqual(result["memory"]["reviewed_interviews"], 5)
+
+    def test_replay_fails_closed_and_edits_remain_possible(self):
+        case = self.payloads["a-growth-r1"]
+        original = self.archive.read_bytes()
+        for delta in ({"transcript": case["transcript"] + "改写"}, {"job_description": "其他 JD"},
+                      {"resume_context": "个人简历"}, {"personal_notes": "个人笔记"},
+                      {"research_context": [{"title": "新增资料"}]}, {"jd_analysis":{"role": "新岗位"}}):
+            with self.subTest(keys=list(delta)):
+                status, _ = self.request("POST", "/api/interviews",
+                                         {**case, **delta, "include_practice_review": True})
+                self.assertEqual(status, 400)
+                self.assertEqual(self.archive.read_bytes(), original)
+        later = {**case, "transcript": case["transcript"] + "改写"}
+        status, data = self.request("POST", "/api/interviews", later)
+        self.assertEqual(status, 201)
+        self.assertIsNone(data["interview"]["review"])
+        self.assertEqual(self.request("POST", "/api/interviews", {**case, "include_practice_review": True})[0], 409)
+        saved = self.request("GET", "/api/interviews/" + data["interview"]["id"])[1]["interview"]
+        self.assertEqual(saved["transcript"], later["transcript"])
+        self.assertIsNone(saved["review"])
+
+    def test_workspace_visibility_isolates_all_three_directories(self):
+        root = self.archive.parent.resolve()
+        for public, practice, expected in (
+            (False, False, root), (False, True, root / "practice"),
+            (True, False, root / "public-demo"), (True, True, root / "public-demo"),
+        ):
+            path = api.web_app.workspace_data_root(str(root), public_demo=public, practice=practice)
+            self.assertEqual(Path(path), expected)
+
+    def test_restart_does_not_reseed_cleared_rounds_or_overwrite_saved_answers(self):
+        original = self.archive.read_bytes()
+        self.assertFalse(self.store.seed_practice_archive())
+        self.assertEqual(self.archive.read_bytes(), original)
+        with TemporaryDirectory() as folder:
+            file = str(Path(folder) / "interviews.json")
+            fresh = api.InterviewStore(file)
+            self.assertTrue(fresh.seed_practice_archive())
+            self.assertEqual(len(fresh.workspace()["applications"]), 3)
+            self.assertEqual(len(fresh.list()), 5)
+            record = fresh.get("a-growth-r2")
+            question = record["review"]["questions"][1]
+            fresh.add_question_attempt(record["id"], question["question_id"], question["advice_id"], "",
+                                       counts={"id": question["practice_example"]["id"],
+                                               "numerator": 1, "denominator": 1})
+            reopened = api.InterviewStore(file)
+            self.assertFalse(reopened.seed_practice_archive())
+            questions = reopened.get(record["id"])["review"]["questions"]
+            self.assertEqual([len(q.get("attempts", [])) for q in questions], [0, 1, 0, 0, 0])
+            self.assertEqual(questions[1]["attempts"][0]["feedback"]["status"], "example_correct")
+            reopened.replace_all([])
+            self.assertFalse(reopened.seed_practice_archive())
+            self.assertEqual(reopened.list(), [])
+
+    def test_mismatched_historical_citations_are_not_imported(self):
+        from core.practice_cases import CASE_DIR, practice_catalog
+        from core.practice_replay import _replay_review
+
+        case = practice_catalog()["a-growth-r1"]
+        text = (CASE_DIR / "reviews" / "a-growth-r1.md").read_text(encoding="utf-8")
+        source = next(line for line in text.splitlines() if line.startswith("评语依据 · "))
+        for replacement in ("评语依据 · 第 1 行「怎么判断报名增长是提醒功能带来的？」",
+                            "评语依据 · 第 6 行「我用报名人数除以页面访问次数。」"):
+            with self.assertRaises(ValueError):
+                _replay_review(case, text.replace(source, replacement, 1))

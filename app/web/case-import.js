@@ -1,5 +1,5 @@
 // The downloadable originals and the form use the same case catalog.
-(() => {
+function setupCaseImport() {
   const picker = $('#case-materials');
   const select = $('#case-select');
   const fill = $('#case-fill');
@@ -27,10 +27,10 @@
     exampleReview.download = download.download.replace(/\.txt$/, '-示例复盘.md');
     fill.textContent = existing.length ? '打开已录入档案' : '带入这场档案';
     hint.textContent = existing.length ? '这场练习已录入，可以查看原档或下载示例原文。'
-      : '将岗位 JD 和逐字问答填入草稿后，可编辑并保存。';
+      : '原稿保存后会带入历史示例复盘，无需调用模型。修改材料后请重新复盘。';
   }
 
-  picker.addEventListener('toggle', async () => {
+  async function loadCatalog() {
     if (!picker.open || loading) return;
     if (cases.length) { refreshChoice(); return; }
     loading = true;
@@ -46,10 +46,11 @@
       loading = false;
       refreshChoice();
     }
-  });
+  }
+  picker.addEventListener('toggle', loadCatalog);
   select.addEventListener('change', refreshChoice);
 
-  fill.addEventListener('click', async () => {
+  async function fillFromSelection() {
     const item = cases.find(row => row.id === select.value);
     if (!item || app.selectedId || loading) return;
     const version = navigationVersion;
@@ -76,18 +77,24 @@
       if (hasDraft && !window.confirm('当前页已有草稿。放下这份草稿，打开所选练习档案？')) return;
       if (matches.length) {
         await loadInterview(matches[0].id);
-        if (app.selectedId === matches[0].id && !app.reviewHome && $('.view.active')?.id === 'review-view') editRoundTranscript();
+        if (app.selectedId === matches[0].id && !app.reviewHome && $('.view.active')?.id === 'review-view' &&
+            (!app.current?.review || app.current.review_stale)) editRoundTranscript();
         return;
       }
       resetInterview();
       const positions = app.applications.filter(row => row.company === item.company &&
         row.role === item.role && row.team === item.team);
-      app.caseDraft = item;
+      app.caseDraft = {...item, transcript};
       app.applicationId = positions.length === 1 ? positions[0].id : positions.length ? '' : 'new';
-      fillInterview({...item, transcript, status: '待复盘'});
+      // A catalog key identifies a source, never a saved interview.
+      const {id, ...material} = item;
+      fillInterview({...material, transcript, status: '待复盘'});
       renderApplicationPicker();
       setSaveState('有未保存修改');
-      field('transcript').focus();
+      const editor = field('transcript');
+      editor.setSelectionRange(0, 0);
+      editor.focus();
+      editor.scrollTop = 0;
     } catch (error) {
       hint.textContent = error.message;
       toast(error.message);
@@ -96,5 +103,27 @@
       select.disabled = false;
       refreshChoice();
     }
-  });
-})();
+  }
+  fill.addEventListener('click', fillFromSelection);
+
+  // A link from the walkthrough uses exactly the picker flow. Visiting a URL
+  // never saves a record or calls a model. Never replace an existing draft.
+  return async function openCatalogCase(id) {
+    const version = navigationVersion;
+    picker.open = true;
+    await loadCatalog();
+    if (version !== navigationVersion || !picker.open || !cases.length) return;
+    if (!cases.some(item => item.id === id)) {
+      toast('未找到这份合成练习，请从列表中选择。');
+      return;
+    }
+    select.value = id;
+    refreshChoice();
+    if (hasInterviewDraft()) {
+      hint.textContent = '已保留当前草稿。下方操作前可以先保存草稿。';
+      toast('你有未保存的草稿，已为你选中练习，尚未替换材料。');
+      return;
+    }
+    await fillFromSelection();
+  };
+}

@@ -11,3 +11,7 @@ data/*.audio
 data/temporary_uploads/*
 data/backups/*.json
 data/backups/*.json.tmp
+
+# A separately launched, writable practice workspace may include trial answers.
+data/practice/
+data/public-demo/

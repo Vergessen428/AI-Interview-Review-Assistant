@@ -182,8 +182,11 @@ async function openWorkspaceLocation() {
     }
     return;
   }
-  if (route === 'new') {
+  const catalog = /^practice\/([a-zA-Z0-9_-]+)$/.exec(route);
+  if (route === 'new' || catalog) {
+    if (catalog) history.replaceState(null, '', '#new');
     openMaterialDraft('new');
+    if (catalog) await openCatalogCase(catalog[1]);
     return;
   }
   const viewId = route + '-view';
@@ -529,8 +532,10 @@ function renderWorkspaceHome() {
   };
   const secondary = $('#home-secondary');
   secondary.hidden = Boolean(draft || next);
-  secondary.textContent = '体验演示档案';
-  secondary.onclick = () => $('#load-demo').click();
+
+  if (app.practiceWorkspace && !last && !draft && !app.revisit) {
+    showPracticeStart(reviewed, main);
+  }
   renderQuestionRevisitHome(Boolean(draft), reviewed);
   const list = $('#home-rounds');
   list.replaceChildren();
@@ -544,7 +549,8 @@ function renderWorkspaceHome() {
       list.append(homeButton('新增岗位申请', () => openApplicationDialog()));
     }
   }
-  for (const row of rounds.slice(0, homeExpanded ? undefined : 4)) {
+  const previewLimit = 5;
+  for (const row of rounds.slice(0, homeExpanded ? undefined : previewLimit)) {
     const button = homeButton('', () => openHomeRound(row));
     button.className = 'home-round';
     const info = textElement('span', '', 'home-round-info');
@@ -556,7 +562,7 @@ function renderWorkspaceHome() {
       textElement('span', status, 'home-status' + (status === '已复盘' ? ' reviewed' : '')), textElement('span','›','home-arrow'));
     list.append(button);
   }
-  $('#home-expand').hidden = rounds.length <= 4;
+  $('#home-expand').hidden = rounds.length <= previewLimit;
   $('#home-expand').textContent = homeExpanded ? '收起列表' : '查看全部 ' + rounds.length + ' 场';
   $('#home-expand').setAttribute('aria-expanded', String(homeExpanded));
   renderHomeGrowth(reviewed);
@@ -634,6 +640,12 @@ function renderMetrics() {
 }
 async function refreshInterviews() {
   const snapshot = await api('/api/interviews');
+  app.practiceWorkspace = Boolean(snapshot.practice_workspace);
+  if (app.practiceWorkspace) {
+    $('#workspace-kind').textContent = '独立练习工作台';
+    $('#brand-home').setAttribute('aria-label', '秋招助手 · 返回练习工作台');
+    $('.local-note p').textContent = '练习与个人档案分开保存。转写、生成报告和搜索会调用配置的服务。';
+  }
   app.interviews = snapshot.interviews;
   app.revisit = snapshot.question_revisit || null;
   syncRevisitButtons();
@@ -699,7 +711,30 @@ function resetInterview() {
   renderInterviewList();
   setView('review-view', previousScroll);
 }
+function canReplayCase(payload) {
+  return payload.practice_case_id && app.caseDraft?.transcript === payload.transcript.trim() &&
+    app.caseDraft.job_description === payload.job_description.trim() && !payload.resume_id &&
+    !payload.resume_context && !payload.personal_notes && !payload.jd_analysis && !payload.research_context?.length;
+}
+
+function updateCaseSaveState() {
+  const available = !app.selectedId && app.caseDraft && canReplayCase(interviewPayload());
+  const note = $('#case-review-note');
+  note.hidden = Boolean(app.selectedId || !app.caseDraft);
+  note.textContent = available ? '保存合成练习时会带入原稿的历史复盘，不会调用模型。'
+    : '材料已改动。保存后不会套用示例评分，可以按新材料生成复盘。';
+  const save = $('#save-button');
+  save.dataset.label = available ? '保存并查看示例复盘' : '保存档案';
+  if (!save.disabled) save.textContent = save.dataset.label;
+  save.classList.toggle('with-example', Boolean(available));
+  const generate = $('#review-button');
+  generate.dataset.label = available || app.current?.review?.review_origin === 'practice_replay'
+    ? '用模型重新复盘' : '生成 PM 复盘';
+  if (!generate.disabled) generate.textContent = generate.dataset.label;
+}
+
 function setSaveState(text, kind = '') {
+  updateCaseSaveState();
   $('#save-state').textContent = text;
   $('#save-state').className = `save-state ${kind}`;
   $('#discard-intake').hidden = Boolean(app.selectedId) || !hasInterviewDraft();
@@ -785,6 +820,7 @@ async function persistInterview(version) {
     intakeCreationId ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), value =>
       value.toString(16).padStart(2, '0')).join('');
     update.client_creation_id = intakeCreationId;
+    if (canReplayCase(payload)) update.include_practice_review = true;
   }
   busy(button, true, '正在保存...');
   try {
@@ -916,7 +952,8 @@ function renderRoundMaterial() {
 }
 function renderSavedReviewState(record) {
   const needsEvidence = evidenceNeeded(record);
-  const label = record.review_stale ? '材料已更新，待复盘' : needsEvidence ? '待补材料' : record.review ? '已生成' : '等待复盘';
+  const label = record.review_stale ? '材料已更新，待复盘' : needsEvidence ? '待补材料'
+    : record.review?.review_origin === 'practice_replay' ? '历史示例复盘' : record.review ? '已生成' : '等待复盘';
   setReviewState(label, record.review && !record.review_stale && !needsEvidence ? 'ready' : '');
 }
 function setReviewPane(pane) {
@@ -1066,7 +1103,8 @@ function renderScoreSummary(review) {
     : [by.provider, by.model, by.prompt_version && by.prompt_version !== 'legacy_unknown' && '提示词 ' + by.prompt_version,
       Number.isFinite(timestamp.getTime()) && by.scored_at && timestamp.toLocaleString('zh-CN', {hour12:false})]
       .filter(part => part && part !== 'legacy_unknown').join(' · ');
-  if (origin) card.append(textElement('p', '评分记录 · ' + origin, 'score-summary-provenance'));
+  const provenance = review.review_origin === 'practice_replay' ? '历史示例复盘 · ' : '评分记录 · ';
+  if (origin) card.append(textElement('p', provenance + origin, 'score-summary-provenance'));
   return card;
 }
 
@@ -2387,6 +2425,7 @@ function renderGrowthReport(report) {
   root.replaceChildren();
   root.hidden = !report;
   $('#growth-empty').hidden = !!report;
+  $('#local-changes').open = !report;
   if (!report) return;
   const overview = textElement('div', '', 'growth-overview');
   const jump = (label, title, id) => {
@@ -2552,11 +2591,16 @@ function showGrowthState() {
     empty.textContent = growthMemory.stale_review_count
       ? '材料已更新。请打开对应档案重新复盘，或补充新的面试复盘。'
       : '已完成 ' + reviewed + ' 场复盘，再完成 ' + needed + ' 场即可比较回答。';
+    if (growthMemory.scope === 'personal' && counts?.practice) {
+      empty.textContent += '练习档案单独统计，可在上方切换到「练习案例」。';
+    }
   } else if (growthReportVersion) {
     state.textContent = '已生成';
   } else {
     state.textContent = growthReportOutdated ? '待重新生成' : '可以生成';
-    empty.textContent = growthReportOutdated ? '复盘资料已更新，请重新生成报告。' : '生成后可核对哪些回答有变化、哪些问题反复出现，以及下一场先练什么。';
+    empty.textContent = growthReportOutdated ? '复盘资料已更新，请重新生成报告。'
+      : !$('#local-changes').hidden ? '想看其他问题和训练建议，可以再生成阶段报告。'
+      : '暂未找到两场能直接核对的同类回答。生成阶段报告可以进一步整理复盘和训练建议。';
   }
 }
 
@@ -2569,10 +2613,10 @@ function applyGrowthSnapshot(data) {
     growthReportOutdated = true;
   }
   renderMemory(growthMemory);
+  renderLocalChanges(growthMemory);
   renderRoundChanges();
   if (app.reviewHome && $('#review-view').classList.contains('active')) {
-    renderHomeGrowth(app.interviews.filter(row => !row.demo_duplicate && reviewIsUsable(row))
-      .sort((a,b) => (b.date || '').localeCompare(a.date || '')));
+    renderWorkspaceHome();
   }
   showGrowthState();
 }
@@ -2597,8 +2641,10 @@ async function refreshGrowthMemory() {
 async function generateGrowth() {
   if (generatingGrowth || !growthMemory || growthMemory.reviewed_interviews < 2) return;
   generatingGrowth = true;
+  const errorPanel = $('#growth-error');
+  errorPanel.hidden = true;
   showGrowthState();
-  let failed = false;
+  let failure = '';
   try {
     const data = await api('/api/growth-report', { method: 'POST', body: JSON.stringify({scope: growthMemory.scope}) });
     const current = await api(growthMemoryUrl(selectedGrowthScope));
@@ -2613,21 +2659,26 @@ async function generateGrowth() {
     renderGrowthReport(data.report);
   } catch (error) {
     await refreshGrowthMemory();
-    failed = true;
-    toast(error.message);
+    failure = ({model_not_configured: '模型未配置', model_service_error: '模型服务报错',
+      internal_error: '报告处理出错'})[error.payload?.code] || '生成失败';
+    errorPanel.textContent = error.message + ($('#local-changes').hidden ? '' : ' 仍可使用本地原话对照。');
+    errorPanel.hidden = false;
   } finally {
     generatingGrowth = false;
     showGrowthState();
-    if (failed && !growthReportOutdated) $('#growth-state').textContent = growthReportVersion ? '本次更新失败，显示上份报告' : '生成失败';
+    if (failure && !growthReportOutdated) $('#growth-state').textContent = growthReportVersion
+      ? failure + '，显示上份报告' : failure;
   }
 }
 $('#growth-population').onchange = event => {
   selectedGrowthScope = event.target.value;
+  $('#growth-error').hidden = true;
   growthMemory = null;
   growthReportVersion = '';
   growthReportOutdated = false;
   renderGrowthReport(null);
   $('#memory-summary').replaceChildren();
+  renderLocalChanges(null);
   showGrowthState();
   refreshGrowthMemory();
 };
@@ -2664,7 +2715,21 @@ async function applyRetention() {
   } catch (error) { toast(error.message); }
 }
 
-interviewForm.onsubmit = async event => { event.preventDefault(); try { await saveInterview(); } catch (error) { toast(error.message); } };
+interviewForm.onsubmit = async event => {
+  event.preventDefault();
+  const replay = canReplayCase(interviewPayload());
+  const version = materialVersion;
+  try {
+    const record = await saveInterview();
+    if (replay && version === materialVersion && app.selectedId === record.id &&
+        record.review?.review_origin === 'practice_replay' && !hasInterviewDraft() &&
+        !app.reviewHome && $('#review-view').classList.contains('active')) {
+      setReviewPane('report');
+      window.scrollTo({top:0, behavior:'instant'});
+      await refreshGrowthMemory();
+    }
+  } catch (error) { toast(error.message); }
+};
 const smallScreen = window.matchMedia('(max-width:720px)');
 smallScreen.addEventListener('change', () => {
   if (smallScreen.matches) $('.archive-drawer').open = false;
@@ -2766,7 +2831,44 @@ $$('[data-view]').forEach(button => {
   };
 });
 $$('button').forEach(button => button.dataset.label = button.textContent);
-async function initializeApp() { workspaceReady = false; resetInterview(); const recovery = await api('/api/recovery'); if (recovery.recovery?.recovery_required) { $('#model-status').textContent = '需要恢复本地数据'; $('#data-state').textContent = '数据需要恢复'; $('.status-dot').className = 'status-dot error'; toast('本地数据需要恢复：请先检查备份，再继续使用。'); return; } await Promise.all([refreshResumes(), refreshInterviews(), refreshResearch(), refreshGrowthMemory(), refreshBackups(), api('/api/skills').then(data => renderSkillList(data.skills))]); workspaceReady = true; await openWorkspaceLocation(); try { const data = await api('/api/health'); const backup = Math.max(0, (data.providers || []).length - 1); const demoTag = data.demo_mode && !data.can_write ? ' · 只读演示' : ''; $('#model-status').textContent = `${data.active_provider || 'gemini'} · ${data.model}${backup ? ` · ${backup} 个备用` : ''}${demoTag}`; $('.status-dot').className = 'status-dot ready'; } catch (error) { $('#model-status').textContent = error.status === 503 && error.message.includes('模型') ? '模型未配置' : '服务需要检查'; $('.status-dot').className = 'status-dot error'; } }
+const openCatalogCase = setupCaseImport();
+async function initializeApp() {
+  const shell = $('.app-shell');
+  shell.inert = true;
+  shell.setAttribute('aria-busy', 'true');
+  workspaceReady = false;
+  try {
+    resetInterview();
+    const recovery = await api('/api/recovery');
+    if (recovery.recovery?.recovery_required) {
+      $('#model-status').textContent = '需要恢复本地数据';
+      $('#data-state').textContent = '数据需要恢复';
+      $('.status-dot').className = 'status-dot error';
+      toast('请先检查本地备份，再继续使用。');
+      return;
+    }
+    await Promise.all([refreshResumes(), refreshInterviews(), refreshResearch(),
+      refreshGrowthMemory(), refreshBackups(), api('/api/skills').then(data => renderSkillList(data.skills))]);
+    workspaceReady = true;
+    await openWorkspaceLocation();
+  } finally {
+    shell.inert = false;
+    shell.removeAttribute('aria-busy');
+  }
+  const status = $('#model-status');
+  try {
+    const data = await api('/api/health');
+    const backup = Math.max(0, (data.providers || []).length - 1);
+    const demoTag = data.demo_mode && !data.can_write ? ' · 只读演示' : '';
+    status.title = '只检查了模型配置。生成时才会连接服务。';
+    status.textContent = '已配置 · ' + (data.model || data.active_provider || 'Gemini') +
+      (backup ? ' · ' + backup + ' 个备用' : '') + demoTag;
+    $('.status-dot').className = 'status-dot ready';
+  } catch (error) {
+    status.textContent = error.status === 503 && error.message.includes('模型') ? '模型未配置' : '服务需要检查';
+    $('.status-dot').className = 'status-dot error';
+  }
+}
 function showLogin(message = '') { $('#login-gate').hidden = false; $('#login-error').hidden = !message; $('#login-error').textContent = message; $('#access-token').focus(); }
 $('#login-form').onsubmit = async event => { event.preventDefault(); const button = $('#login-button'); busy(button, true, '正在验证...'); sessionStorage.setItem(ACCESS_TOKEN_KEY, $('#access-token').value); try { await initializeApp(); $('#login-gate').hidden = true; $('#login-error').hidden = true; } catch (error) { sessionStorage.removeItem(ACCESS_TOKEN_KEY); showLogin(error.message); } finally { busy(button, false, ''); } };
 (async () => { try { await initializeApp(); } catch (error) { if (error.message === '需要访问口令。') showLogin(); else toast(error.message); } })();
