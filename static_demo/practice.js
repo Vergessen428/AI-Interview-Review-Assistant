@@ -35,6 +35,13 @@ function startPractice(round, question, options = {}) {
   const input = form.elements.response;
   const feedback = $('#feedback');
   input.value = draft.text;
+  function focusAnswer() {
+    const choice = form.querySelector('input:checked') || form.querySelector('input[type=radio]');
+    const field = choice || input;
+    field.focus({preventScroll:true});
+    // Native focus can leave a radio underneath the dialog's sticky title.
+    (choice ? choice.closest('.choices') : field).scrollIntoView({block:'center', behavior:'instant'});
+  }
   function showFeedback() {
     if (exercise) {
       const outcome = exercise.choices[draft.choice];
@@ -58,7 +65,7 @@ function startPractice(round, question, options = {}) {
         const exact = Number.isInteger(100 / visits);
         $('#per-view').value = '1 ÷ ' + visits + (exact ? ' = ' + 100 / visits : ' ≈ ' + (100 / visits).toFixed(1)) + '%';
       };
-      if (!correct) $('#retry').onclick = () => form.querySelector('input:checked').focus();
+      if (!correct) $('#retry').onclick = focusAnswer;
     } else {
       const criteria = probe ? ['有没有明确说他仍进原组的分母？', '有没有解释只保留收到通知的人，会筛掉哪一类用户？']
         : action?.success_criteria?.length ? action.success_criteria : [question.next_practice];
@@ -100,7 +107,7 @@ function startPractice(round, question, options = {}) {
     input.value = '';
     remember();
     attempts.delete(key);
-    (form.querySelector('input') || input).focus();
+    focusAnswer();
   };
   if (draft.checked) showFeedback();
 }

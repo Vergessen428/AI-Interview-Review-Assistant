@@ -23,7 +23,10 @@ async function visit(url, width, height) {
   page.setDefaultTimeout(6000);
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', event => { if (event.type() === 'error') errors.push(event.text()); });
-  page.on('response', response => { if (!response.ok()) errors.push(response.url()); });
+  page.on('response', response => {
+    // A recently edited asset may be revalidated on the reload below.
+    if (!response.ok() && response.status() !== 304) errors.push(response.status() + ' ' + response.url());
+  });
   page.on('request', request => {
     const target = new URL(request.url());
     if (['file:', 'data:'].includes(target.protocol)) return;
@@ -43,6 +46,18 @@ const visible = (page, selector, text) => page.locator(selector).filter({hasText
 async function fits(page) {
   const layout = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
   assert.ok(layout[0] <= layout[1], page.url() + ' overflow ' + layout);
+}
+async function choicesInView(page) {
+  // Click auto-scrolls an obscured element. Check what a person sees *before* that happens.
+  const positions = await page.locator('#attempt .choices').evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const modal = el.closest('dialog');
+    return [modal.querySelector('header').getBoundingClientRect().bottom, box.top, box.bottom,
+      modal.getBoundingClientRect().bottom];
+  });
+  const [header,top,bottom,end] = positions;
+  assert.ok(header <= top && bottom <= end, 'Retry choices obscured: ' + positions.join(', '));
+  assert.ok(await page.locator('.choices input:focus').count());
 }
 async function compareAndPractice(page) {
   assert.equal(await page.locator('.nav a:visible').count(), 4);
@@ -67,6 +82,7 @@ async function compareAndPractice(page) {
   await visible(page, '#per-view', '10%');
   await visible(page, '.counterexample strong', '100%');
   await page.locator('#retry').click();
+  await choicesInView(page);
   await page.locator('.choices label').nth(1).click();
   await page.locator('#attempt [type=submit]').click();
   await visible(page, '#feedback.right', '同一人重复访问只计一次');
@@ -230,6 +246,15 @@ try {
 
   const mobile = await visit(base,390,844);
   await shot(mobile,'static-demo-mobile',true);
+  await mobile.locator('#lesson a').click();
+  await mobile.locator('#try').click();
+  await mobile.locator('.choices label').first().click();
+  await mobile.locator('#attempt [type=submit]').click();
+  await mobile.locator('#retry').click();
+  await choicesInView(mobile);
+  await mobile.locator('#reset-attempt').click();
+  await choicesInView(mobile);
+  await mobile.keyboard.press('Escape');
   for (const width of [390,320,768,1024]) {
     await mobile.setViewportSize({width,height:844});
     await mobile.locator('.brand').click();
