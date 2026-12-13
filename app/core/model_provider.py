@@ -25,6 +25,10 @@ def load_dotenv(path: str) -> None:
                 os.environ[key] = value
 
 
+class ModelNotConfiguredError(RuntimeError):
+    """No configured provider is available in the selected fallback order."""
+
+
 def build_model():
     providers = {}
     if os.environ.get("GEMINI_API_KEY"):
@@ -67,5 +71,5 @@ def build_model():
     order = [item.strip().lower() for item in os.environ.get("MODEL_FALLBACK_ORDER", default_order).split(",") if item.strip()]
     selected = [(name, providers[name]) for name in order if name in providers]
     if not selected:
-        raise RuntimeError("未找到可用模型。请至少配置 GEMINI_API_KEY 或一个备用模型 API Key。")
+        raise ModelNotConfiguredError("未找到可用模型。请至少配置 GEMINI_API_KEY 或一个备用模型 API Key。")
     return selected[0][1] if len(selected) == 1 else FailoverModelClient(selected)

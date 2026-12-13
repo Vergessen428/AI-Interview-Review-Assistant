@@ -11,6 +11,11 @@ from typing import Any, Dict, List, Optional
 from .local_store import read_json_value
 
 
+def scoped_gap_key(gap_key, scope):
+    # Unprefixed keys are the existing user's personal labels.
+    return "practice/" + gap_key if scope == "practice" else gap_key
+
+
 class MemoryOverrideStore:
     """Keep label edits separate from model output and interview evidence."""
 
@@ -24,6 +29,40 @@ class MemoryOverrideStore:
         with self._lock:
             data = self._read()
         return {str(key): copy.deepcopy(value) for key, value in data.items() if isinstance(value, dict)}
+
+    def for_scope(self, scope):
+        return {key.removeprefix("practice/"): {**value, "gap_key": key.removeprefix("practice/")}
+                for key, value in self.list().items() if key.startswith("practice/") == (scope == "practice")}
+
+    @staticmethod
+    def _revertible_ids(events, data):
+        # Walk the log in commit order, not timestamp order. Two edits can share
+        # a second. An undo pops one edit for that label only.
+        undone = {e.get("reverted_event_id") for e in events if e.get("action") == "revert"}
+        latest = {}
+        for event in events:
+            if event.get("id") not in undone and event.get("action") in {"upsert", "delete"}:
+                latest[event.get("gap_key")] = event
+        result = set()
+        for key, event in latest.items():
+            current = data.get(key)
+            if event["action"] == "delete":
+                matches = key not in data
+            else:
+                matches = isinstance(current, dict) and all(
+                    current.get(field) == event.get(field) for field in ("title", "ignored"))
+            if matches:
+                result.add(event["id"])
+        return result
+
+    def events_for_scope(self, scope, limit=20):
+        with self._lock:
+            events = self._read_events()
+            active = self._revertible_ids(events, self._read())
+        return [{**event, "gap_key": str(event.get("gap_key", "")).removeprefix("practice/"),
+                 "can_revert": event.get("id") in active}
+                for event in reversed(events)
+                if str(event.get("gap_key", "")).startswith("practice/") == (scope == "practice")][:limit]
 
     def upsert(self, gap_key: str, title: str = "", ignored: bool = False) -> Dict[str, Any]:
         gap_key = str(gap_key or "").strip()[:180]
@@ -90,6 +129,8 @@ class MemoryOverrideStore:
             gap_key = str(target.get("gap_key", "")).strip()[:180]
             if not gap_key:
                 raise ValueError("治理事件缺少缺口标识。")
+            if event_id not in self._revertible_ids(events, data):
+                raise ValueError("这次修改已撤销或已被更新。请刷新后从该标签最近一次生效的修改开始撤销。")
             previous = target.get("previous") if isinstance(target.get("previous"), dict) else None
             current = copy.deepcopy(data.get(gap_key)) if isinstance(data.get(gap_key), dict) else None
             before = copy.deepcopy(data)

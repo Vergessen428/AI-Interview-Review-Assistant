@@ -79,6 +79,8 @@ def normalise_jd_profile(
     existing = existing if isinstance(existing, dict) else {}
     jd = str(job_description or "").strip()
     jd_hash = hashlib.sha256(jd.encode("utf-8")).hexdigest()[:24] if jd else ""
+    if existing.get("jd_hash") and existing["jd_hash"] != jd_hash:
+        existing = {}
     role_family = str(existing.get("role_family", "") or analysis.get("role_family", "")).strip()
     if role_family not in set(ROLE_FAMILIES) | {"other"}:
         role_family = derive_role_family(role, analysis)
@@ -104,6 +106,7 @@ def normalise_jd_profile(
         "business_context": ["业务目标", "岗位连接", "结果影响"],
         "story_ownership": ["个人职责", "关键决策", "结果复盘"],
     }
+    jd_clauses = [part.strip() for part in re.split(r"[。；;\n]", jd) if part.strip()]
     core = []
     existing_core = existing.get("core_capabilities") if isinstance(existing.get("core_capabilities"), list) else []
     for item in existing_core:
@@ -122,7 +125,7 @@ def normalise_jd_profile(
                 core.append({
                     "skill_id": skill_id,
                     "importance": "must_have" if skill_id in {"metrics_experiment", "product_sense"} else "should_have",
-                    "jd_evidence": next((item for item in source_items if any(keyword in item.lower() for keyword in keywords)), "" )[:500],
+                    "jd_evidence": next((item for item in jd_clauses if any(keyword in item.lower() for keyword in keywords)), "")[:500],
                     "evidence_expected": expected[skill_id],
                 })
     if not core and jd:

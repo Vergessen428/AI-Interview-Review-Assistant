@@ -1,0 +1,14 @@
+# Only runtime code, browser assets and the checked-in practice examples.
+*
+!app/
+app/*
+!app/*.py
+!app/core/
+!app/web/
+!static_demo/
+**/__pycache__/
+**/*.pyc
+**/.DS_Store
+**/.env
+**/.env.*
+app/data/

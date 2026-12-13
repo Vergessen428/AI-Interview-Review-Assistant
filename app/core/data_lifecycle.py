@@ -8,9 +8,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from .applications import unpack_archive
 
-BACKUP_VERSION = "1.1"
-SUPPORTED_BACKUP_VERSIONS = {"1.0", BACKUP_VERSION}
+
+BACKUP_VERSION = "1.2"
+SIGNED_BACKUP_VERSIONS = {"1.1", BACKUP_VERSION}
+SUPPORTED_BACKUP_VERSIONS = {"1.0", *SIGNED_BACKUP_VERSIONS}
 DEFAULT_BACKUP_KEEP = 7
 RECOVERY_MARKER_VERSION = "1.0"
 RECOVERY_MARKER_NAME = "recovery-required.json"
@@ -22,7 +25,7 @@ def create_backup(data_root: str, bundle: Dict[str, Any], keep_last: Any = DEFAU
     os.makedirs(backup_dir, exist_ok=True)
     created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     backup_id = "autumn-backup-%s-%s" % (datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:8])
-    payload = {"backup_version": BACKUP_VERSION, "backup_id": backup_id, "created_at": created_at, **bundle}
+    payload = {"applications": [], "backup_version": BACKUP_VERSION, "backup_id": backup_id, "created_at": created_at, **bundle}
     payload["integrity"] = {"algorithm": "sha256", "digest": _digest(payload)}
     path = os.path.join(backup_dir, backup_id + ".json")
     temporary_path = path + ".tmp"
@@ -93,7 +96,7 @@ def list_backups(data_root: str) -> List[Dict[str, Any]]:
                 "created_at": "",
                 "path": path,
                 "integrity_status": "unreadable",
-                "counts": {"interviews": 0, "resumes": 0, "research": 0},
+                "counts": {"applications": 0, "interviews": 0, "resumes": 0, "research": 0},
             })
     return result
 
@@ -109,7 +112,7 @@ def read_backup(data_root: str, backup_id: str) -> Dict[str, Any]:
         raise ValueError("备份版本不受支持。")
     if str(payload.get("backup_id", "")) != backup_id:
         raise ValueError("备份标识与文件内容不一致。")
-    if payload.get("backup_version") == BACKUP_VERSION:
+    if payload.get("backup_version") in SIGNED_BACKUP_VERSIONS:
         integrity = payload.get("integrity") if isinstance(payload.get("integrity"), dict) else {}
         if integrity.get("algorithm") != "sha256" or integrity.get("digest") != _digest(payload):
             raise ValueError("备份完整性校验失败，文件可能已被修改。")
@@ -118,6 +121,7 @@ def read_backup(data_root: str, backup_id: str) -> Dict[str, Any]:
             raise ValueError("备份缺少 %s 数据。" % key)
     if not isinstance(payload["interviews"], list) or not isinstance(payload["resumes"], list) or not isinstance(payload["research"], list) or not isinstance(payload["memory_overrides"], dict):
         raise ValueError("备份数据结构无效。")
+    unpack_archive({"interviews": payload["interviews"], "applications": payload.get("applications", [])})
     if "memory_override_events" not in payload:
         # Backward-compatible default for backups created before governance
         # event history was added.
@@ -129,7 +133,7 @@ def read_backup(data_root: str, backup_id: str) -> Dict[str, Any]:
 
 def backup_summary(payload: Dict[str, Any], path: str) -> Dict[str, Any]:
     version = str(payload.get("backup_version", ""))
-    if version == BACKUP_VERSION:
+    if version in SIGNED_BACKUP_VERSIONS:
         integrity = payload.get("integrity") if isinstance(payload.get("integrity"), dict) else {}
         integrity_status = "verified" if integrity.get("algorithm") == "sha256" and integrity.get("digest") == _digest(payload) else "corrupt"
     elif version == "1.0":
@@ -142,6 +146,7 @@ def backup_summary(payload: Dict[str, Any], path: str) -> Dict[str, Any]:
         "path": path,
         "integrity_status": integrity_status,
         "counts": {
+            "applications": len(payload.get("applications", []) if isinstance(payload.get("applications"), list) else []),
             "interviews": len(payload.get("interviews", []) if isinstance(payload.get("interviews"), list) else []),
             "resumes": len(payload.get("resumes", []) if isinstance(payload.get("resumes"), list) else []),
             "research": len(payload.get("research", []) if isinstance(payload.get("research"), list) else []),
@@ -206,7 +211,12 @@ def inspect_startup_recovery(data_root: str, store_paths: Optional[Dict[str, str
             with open(path, "r", encoding="utf-8") as handle:
                 value = json.load(handle)
             expected = dict if str(label) in {"memory_overrides", "tasks"} else list
-            if not isinstance(value, expected):
+            if label == "interviews":
+                try:
+                    unpack_archive(value)
+                except ValueError:
+                    issues.append({"kind": "invalid_store_shape", "store": label, "path": path, "reason": "面试或岗位档案结构无效。"})
+            elif not isinstance(value, expected):
                 issues.append({"kind": "invalid_store_shape", "store": str(label), "path": path, "reason": "本地数据结构不是预期类型。"})
         except (OSError, UnicodeError, json.JSONDecodeError):
             issues.append({"kind": "unreadable_store", "store": str(label), "path": path, "reason": "本地数据文件不可读取。"})

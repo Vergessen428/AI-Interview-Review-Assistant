@@ -1,4 +1,4 @@
-"""Local web application for the Autumn PM interview assistant."""
+"""Local web application for the Interview Coach."""
 
 import argparse
 import functools
@@ -7,13 +7,14 @@ import ipaddress
 import json
 import mimetypes
 import os
+import re
 import sys
 import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 PROJECT_ROOT = os.path.realpath(os.path.dirname(__file__))
 if PROJECT_ROOT not in sys.path:
@@ -31,14 +32,21 @@ from core.data_lifecycle import (
     read_backup,
 )
 from core.data_retention import apply_retention, normalise_retention_days, preview_retention
-from core.growth_memory import build_candidate_memory, read_related_interviews
-from core.interview_review import extract_job_description, generate_growth_report, generate_interview_review, generate_note_questions, sample_interview, sample_reviewed_interview
-from core.interview_store import InterviewStore
+from core.growth_practice import GrowthPracticeChanged
+from core.memory_context import explain_memory
+from core.question_evidence import split_material
+from core.action_validation import historical_action_targets, practice_material, prior_interviews
+from core.growth_memory import growth_population, report_source_version, build_candidate_memory, read_related_interviews
+from core.models import GeminiLocationError
+from core.interview_review import GrowthModelError, extract_job_description, generate_growth_report, generate_interview_review, generate_note_questions, repair_question_assessments, sample_reviewed_interview
+from core.interview_store import InterviewEditConflict, InterviewStore
+from core.practice_cases import PracticeCaseExists, practice_catalog
 from core.local_store import StoreDataError
-from core.model_provider import build_model, load_dotenv
+from core.model_provider import ModelNotConfiguredError, build_model, load_dotenv
 from core.multipart import parse_multipart
-from core.memory_override_store import MemoryOverrideStore
-from core.pm_skills import normalise_jd_profile, public_skills
+from core.memory_override_store import MemoryOverrideStore, scoped_gap_key
+from core.pm_skills import public_skills
+from core.coaching_mode import profile_for, resolve_mode
 from core.research_grounding import RELEVANCE_METHOD, ResearchGroundingError, assess_public_source, build_search_query, build_search_queries, derive_research_topic, discover_public_sources, enrich_public_candidate, is_allowed_public_post_url, normalise_platform, run_research_agent
 from core.research_store import ResearchStore
 from core.resume_store import ResumeStore
@@ -47,20 +55,47 @@ from core.task_store import TaskFailure, TaskRegistry
 
 
 WEB_ROOT = os.path.join(PROJECT_ROOT, "web")
-DATA_ROOT = os.path.realpath(os.environ.get("APP_DATA_DIR", os.path.join(PROJECT_ROOT, "data")))
+DEMO_ROOT = os.path.join(os.path.dirname(PROJECT_ROOT), "static_demo")
+# This route is public even on a password-protected instance. Never serve a
+# user-provided path (nor the data directory) as an example asset.
+DEMO_ASSETS = {
+    "index.html": "text/html",
+    **{name: "application/javascript" for name in (
+        "app.js", "demo_data.js", "casebook.js", "sample_review.js", "compare.js", "practice.js", "materials.js"
+    )},
+    "styles.css": "text/css", "compare.css": "text/css",
+    "autumn.svg": "image/svg+xml", "leaf.svg": "image/svg+xml",
+}
+
+
+def workspace_data_root(base, *, public_demo, practice):
+    """All stores, uploads, backups and task logs follow the same visibility boundary."""
+    base = os.path.realpath(base)
+    if public_demo:
+        return os.path.join(base, "public-demo")
+    if practice:
+        return os.path.join(base, "practice")
+    return base
+
+
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+DEMO_MODE = os.environ.get("APP_DEMO_MODE", "").strip().lower() in {"1", "true", "yes"}
+PRACTICE_WORKSPACE = not DEMO_MODE and os.environ.get("APP_PRACTICE_WORKSPACE") == "1"
+DATA_ROOT = workspace_data_root(
+    os.environ.get("APP_DATA_DIR") or os.path.join(PROJECT_ROOT, "data"),
+    public_demo=DEMO_MODE, practice=PRACTICE_WORKSPACE,
+)
 STORE = InterviewStore(os.path.join(DATA_ROOT, "interviews.json"))
 RESUME_STORE = ResumeStore(os.path.join(DATA_ROOT, "resumes.json"))
 RESEARCH_STORE = ResearchStore(os.path.join(DATA_ROOT, "research.json"))
 MEMORY_OVERRIDES = MemoryOverrideStore(os.path.join(DATA_ROOT, "memory_overrides.json"))
-MAX_BODY_BYTES = 120000
+# The material form can carry a full Chinese transcript, JD and resume in a single JSON request.
+MAX_BODY_BYTES = 512 * 1024
 MAX_AUDIO_BYTES = 50 * 1024 * 1024
 MAX_RESUME_FILE_BYTES = 25 * 1024 * 1024
 ALLOWED_AUDIO_TYPES = {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/ogg", "audio/webm"}
 ALLOWED_RESUME_TYPES = {"application/pdf", "image/png", "image/jpeg", "image/webp"}
 
-load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
-
-DEMO_MODE = os.environ.get("APP_DEMO_MODE", "").strip().lower() in {"1", "true", "yes"}
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCK_SECONDS = 60
 DEFAULT_API_RATE_LIMIT = 120
@@ -117,18 +152,10 @@ TASKS = TaskRegistry(
 
 def seed_demo_data() -> None:
     """In demo mode, make sure a visitor lands on a fully worked example."""
-    if not DEMO_MODE:
+    if not (PRACTICE_WORKSPACE or DEMO_MODE) or startup_recovery_status().get("recovery_required"):
         return
-    if startup_recovery_status().get("recovery_required"):
-        return
-    if not STORE.records():
-        sample = sample_reviewed_interview()
-        review = sample.pop("review", None)
-        created = STORE.create(sample)
-        if review:
-            STORE.save_review(created["id"], review)
-    if DEMO_MODE and any(isinstance(item.get("review"), dict) for item in STORE.records()):
-        STORE.reconcile_validations()
+    # Public APIs mirror the five interviews in the static growth replay.
+    STORE.seed_practice_archive(include_general=PRACTICE_WORKSPACE)
 
 
 def redact_company_for_model(value: Any, company: str) -> Any:
@@ -319,18 +346,35 @@ def run_review_request(interview_id: str, payload: Dict[str, Any]) -> Dict[str, 
     record = STORE.get(interview_id)
     if record is None:
         raise ValueError("未找到这场面试。")
+    if not record.get("transcript", "").strip():
+        raise ValueError("请先补充转写，再生成单场复盘。")
     model = build_model()
     company = record.get("company", "")
     redact_company = payload.get("redact_company") is True
     review_record = redact_company_for_model(record, company) if redact_company else record
+    if payload.get("scope") == "question_evidence":
+        if not record.get("review") or record.get("review_stale"):
+            raise ValueError("请先按当前材料生成整场复盘。")
+        corrections = repair_question_assessments(model, review_record["transcript"], review_record["review"],
+                                                  strict_model_errors=True)
+        changed = STORE.save_question_assessments(record, corrections)
+        return {"interview": STORE.get(interview_id), "corrected_questions": changed}
     research_context = RESEARCH_STORE.approved_for(company, record.get("role", "")) + reconcile_research_context(record.get("research_context", []))
     if redact_company:
         research_context = redact_company_for_model(research_context, company)
-    records = STORE.records()
-    memory = build_candidate_memory(records, MEMORY_OVERRIDES.list())
+    history = prior_interviews(STORE.records(), record)
+    scope = "practice" if practice_material(record) else "personal"
+    overrides = MEMORY_OVERRIDES.for_scope(scope)
+    memory = build_candidate_memory(history, overrides, scope=scope)
+    retrieval = {}
+    memory["action_targets"] = historical_action_targets(history, transcript=record["transcript"], trace=retrieval,
+                                                         gap_overrides=overrides)
+    if redact_company:
+        memory = redact_company_for_model(memory, company)
 
     def read_related(**kwargs):
-        return read_related_interviews(records, **kwargs)
+        rows = read_related_interviews(history, gap_overrides=overrides, **kwargs)
+        return redact_company_for_model(rows, company) if redact_company else rows
 
     review = generate_interview_review(
         model,
@@ -339,7 +383,12 @@ def run_review_request(interview_id: str, payload: Dict[str, Any]) -> Dict[str, 
         memory,
         read_related_fn=read_related,
     )
-    saved = STORE.save_review(interview_id, review)
+    for ref in retrieval["selected"]:
+        ref["sent_to_model"] = True
+    review["memory_retrieval"] = retrieval
+    saved = STORE.save_review(interview_id, review, expected_transcript=record["transcript"],
+                              expected_jd=record.get("job_description", ""), expected_date=record.get("date") or "",
+                              expected_role=record.get("role", ""))
     if saved is None:
         raise ValueError("保存复盘失败。")
     STORE.reconcile_validations()
@@ -348,14 +397,27 @@ def run_review_request(interview_id: str, payload: Dict[str, Any]) -> Dict[str, 
 
 
 def validate_interview(payload: Dict[str, Any], require_transcript: bool = True) -> Optional[str]:
-    if not str(payload.get("company", "")).strip():
+    if not payload.get("application_id") and not str(payload.get("company", "")).strip():
         return "请填写公司名称。"
-    if not str(payload.get("role", "")).strip():
+    if not payload.get("application_id") and not str(payload.get("role", "")).strip():
         return "请填写投递岗位。"
     transcript = str(payload.get("transcript", "")).strip()
-    if require_transcript and not transcript:
+    spoken, notes = split_material(transcript)
+    if require_transcript and not (spoken or notes or any(
+            str(payload.get(k) or "").strip() for k in ("personal_notes", "note_rehearsal"))):
         return "请填写至少一段面试转写或面后速记。"
     return None
+
+
+def selected_resume_snapshot(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve only an explicitly selected version. Inherited material is already a snapshot."""
+    if "resume_id" not in payload or ("resume_context" in payload and "resume_name" in payload):
+        return payload
+    resume_id = payload["resume_id"]
+    resume = RESUME_STORE.get(resume_id) if resume_id else {}
+    if resume is None:
+        raise ValueError("所选简历已不存在，请重新选择或使用已保存的快照。")
+    return {"resume_name": resume.get("name", ""), "resume_context": resume.get("content", ""), **payload}
 
 
 def validate_research(payload: Dict[str, Any]) -> Optional[str]:
@@ -520,7 +582,7 @@ def _public_backup_summary(summary: Dict[str, Any]) -> Dict[str, Any]:
 def restore_backup_bundle(backup: Dict[str, Any]) -> None:
     """Replace all local stores together, rolling back on a write failure."""
     stores = [
-        (STORE, STORE.records()),
+        (STORE, STORE.archive_snapshot()),
         (RESUME_STORE, [RESUME_STORE.get(item["id"]) for item in RESUME_STORE.list()]),
         (RESEARCH_STORE, RESEARCH_STORE.list()),
         (MEMORY_OVERRIDES, MEMORY_OVERRIDES.list()),
@@ -532,7 +594,7 @@ def restore_backup_bundle(backup: Dict[str, Any]) -> None:
         # from a verified backup; the restore will replace the event file.
         baseline_events = []
     replacement = [
-        (STORE, backup["interviews"]),
+        (STORE, {"interviews": backup["interviews"], "applications": backup.get("applications", [])}),
         (RESUME_STORE, backup["resumes"]),
         (RESEARCH_STORE, backup["research"]),
         (MEMORY_OVERRIDES, backup["memory_overrides"]),
@@ -623,14 +685,20 @@ class AssistantHandler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self.send_json({"ok": False, "error": str(exc), "demo_mode": DEMO_MODE, "can_write": self.can_write()}, 503)
             return
+        if path == "/api/applications":
+            self.send_json({"ok": True, "applications": STORE.workspace()["applications"]})
+            return
         if path == "/api/interviews":
-            self.send_json({"ok": True, "interviews": STORE.list()})
+            self.send_json({"ok": True, "practice_workspace": PRACTICE_WORKSPACE, **STORE.workspace()})
             return
         if path == "/api/resumes":
             self.send_json({"ok": True, "resumes": RESUME_STORE.list()})
             return
         if path == "/api/research":
-            self.send_json({"ok": True, "research": RESEARCH_STORE.list(), "stats": RESEARCH_STORE.stats()})
+            records = RESEARCH_STORE.list()
+            for record in records:
+                record["usable"] = RESEARCH_STORE.is_usable_record(record)
+            self.send_json({"ok": True, "research": records, "stats": RESEARCH_STORE.stats(records)})
             return
         if path == "/api/tasks":
             self.send_json({"ok": True, "tasks": TASKS.list()})
@@ -645,12 +713,18 @@ class AssistantHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json({"ok": True, "task": task})
             return
-        if path == "/api/growth-memory/replay":
-            memory = build_candidate_memory(STORE.records(), MEMORY_OVERRIDES.list())
-            self.send_json({"ok": True, "memory": memory, "replay": memory.get("audit", {}), "override_events": MEMORY_OVERRIDES.events(20)})
-            return
-        if path == "/api/growth-memory":
-            self.send_json({"ok": True, "memory": build_candidate_memory(STORE.records(), MEMORY_OVERRIDES.list()), "override_events": MEMORY_OVERRIDES.events(20)})
+        if path in {"/api/growth-memory", "/api/growth-memory/replay"}:
+            records = STORE.records()
+            try:
+                scope, _, _ = growth_population(records, parse_qs(urlparse(self.path).query).get("scope", [None])[0])
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            memory = build_candidate_memory(records, MEMORY_OVERRIDES.for_scope(scope), scope=scope)
+            body = {"ok": True, "memory": memory, "override_events": MEMORY_OVERRIDES.events_for_scope(scope)}
+            if path.endswith("/replay"):
+                body["replay"] = memory["audit"]
+            self.send_json(body)
             return
         if path == "/api/memory/overrides":
             self.send_json({"ok": True, "overrides": MEMORY_OVERRIDES.list()})
@@ -661,8 +735,8 @@ class AssistantHandler(BaseHTTPRequestHandler):
         if path == "/api/export":
             self.send_json({
                 "ok": True,
-                "export_version": "1.0",
-                "interviews": STORE.records(),
+                "export_version": "1.1",
+                **STORE.archive_snapshot(),
                 "resumes": [RESUME_STORE.get(item["id"]) for item in RESUME_STORE.list()],
                 "research": RESEARCH_STORE.list(),
                 "memory_overrides": MEMORY_OVERRIDES.list(),
@@ -676,13 +750,21 @@ class AssistantHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "recovery": _public_recovery_status(startup_recovery_status())})
             return
         if path == "/api/data/retention":
-            days = normalise_retention_days(os.environ.get("APP_RETENTION_DAYS", 0))
+            requested = parse_qs(urlparse(self.path).query).get("retention_days", [os.environ.get("APP_RETENTION_DAYS", 0)])[0]
+            days = normalise_retention_days(requested)
             self.send_json({"ok": True, "policy": preview_retention(STORE.records(), RESEARCH_STORE.list(), days)})
             return
         if path == "/api/skills":
             self.send_json({"ok": True, "skills": public_skills()})
             return
         parts = self.path_parts(path)
+        if len(parts) == 4 and parts[:2] == ["api", "interviews"] and parts[3] == "memory-context":
+            context = explain_memory(STORE.records(), parts[2], overrides_for_scope=MEMORY_OVERRIDES.for_scope)
+            if context is None:
+                self.send_json({"ok": False, "error": "未找到这场面试。"}, 404)
+            else:
+                self.send_json({"ok": True, "context": context})
+            return
         if len(parts) == 3 and parts[:2] == ["api", "interviews"]:
             record = STORE.get(parts[2])
             if record is None:
@@ -704,13 +786,47 @@ class AssistantHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json({"ok": True, "research": record})
             return
+        if path == "/demo" or (DEMO_MODE and path == "/"):
+            self.send_response(302)
+            self.send_header("Location", "/demo/")
+            self.end_headers()
+            return
         if path in ("/", "/index.html"):
             self.send_file(os.path.join(WEB_ROOT, "index.html"), "text/html; charset=utf-8")
             return
+        if path.startswith("/demo/"):
+            asset = path[len("/demo/"):] or "index.html"
+            if asset not in DEMO_ASSETS:
+                self.send_error(404, "Not found")
+                return
+            self.send_file(os.path.join(DEMO_ROOT, asset), DEMO_ASSETS[asset] + "; charset=utf-8",
+                           offer_workbench=(asset == "index.html" and not DEMO_MODE))
+            return
         static_types = {
             "/app.js": "application/javascript; charset=utf-8",
+            "/coach-drills.js": "application/javascript; charset=utf-8",
+            "/coach-workshop.js": "application/javascript; charset=utf-8",
+            "/coach.css": "text/css; charset=utf-8",
+            "/interview-changes.js": "application/javascript; charset=utf-8",
+            "/question-revisit.js": "application/javascript; charset=utf-8",
+            "/review-sources.js": "application/javascript; charset=utf-8",
+            "/material-drafts.js": "application/javascript; charset=utf-8",
+            "/case-import.js": "application/javascript; charset=utf-8",
             "/styles.css": "text/css; charset=utf-8",
+            "/home.css": "text/css; charset=utf-8",
+            "/workspace-desk.jpg": "image/jpeg",
         }
+        if path == "/cases/catalog.json":
+            # Offer exactly the same cases as the store, fetching transcripts on selection only.
+            self.send_json([{k: v for k, v in case.items() if k != "transcript"}
+                            for case in practice_catalog().values()])
+            return
+        if re.fullmatch(r"/cases/reviews/[a-z0-9-]+\.md", path):
+            self.send_file(os.path.join(WEB_ROOT, path.lstrip("/")), "text/plain; charset=utf-8")
+            return
+        if re.fullmatch(r"/cases/[a-z0-9-]+\.txt", path):
+            self.send_file(os.path.join(WEB_ROOT, path.lstrip("/")), "text/plain; charset=utf-8")
+            return
         if path in static_types:
             self.send_file(os.path.join(WEB_ROOT, path.lstrip("/")), static_types[path])
             return
@@ -746,9 +862,17 @@ class AssistantHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json({"ok": True, "task": task}, 202)
             return
+        if path == "/api/question-revisit":
+            try:
+                revisit = STORE.change_revisit(payload)
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+            else:
+                self.send_json({"ok": True, "question_revisit": revisit})
+            return
         if path == "/api/backup":
             summary = create_backup(DATA_ROOT, {
-                "interviews": STORE.records(),
+                **STORE.archive_snapshot(),
                 "resumes": [RESUME_STORE.get(item["id"]) for item in RESUME_STORE.list()],
                 "research": RESEARCH_STORE.list(),
                 "memory_overrides": MEMORY_OVERRIDES.list(),
@@ -779,7 +903,7 @@ class AssistantHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
                 self.send_json({"ok": False, "error": "恢复失败：%s" % str(exc)[:240]}, 400)
                 return
-            self.send_json({"ok": True, "restored": backup_id, "counts": {"interviews": len(backup["interviews"]), "resumes": len(backup["resumes"]), "research": len(backup["research"])}})
+            self.send_json({"ok": True, "restored": backup_id, "counts": {"applications": len(backup.get("applications", [])), "interviews": len(backup["interviews"]), "resumes": len(backup["resumes"]), "research": len(backup["research"])}})
             return
         if path == "/api/data/cleanup":
             target = str(payload.get("target", "")).strip().lower()
@@ -806,6 +930,11 @@ class AssistantHandler(BaseHTTPRequestHandler):
             if payload.get("confirm") is not True:
                 self.send_json({"ok": False, "error": "执行保留策略前需要明确确认。"}, 400)
                 return
+            expected_records = payload.get("expected_records")
+            if expected_records is not None and expected_records != preview_retention(
+                    STORE.records(), RESEARCH_STORE.list(), days)["eligible_records"]:
+                self.send_json({"ok": False, "error": "可清理的档案数量已变化，请重新预览后确认。"}, 409)
+                return
             try:
                 result = apply_retention(STORE, RESEARCH_STORE, days, target)
             except ValueError as exc:
@@ -813,20 +942,35 @@ class AssistantHandler(BaseHTTPRequestHandler):
                 return
             self.send_json({"ok": True, "retention": result})
             return
+        if path == "/api/applications":
+            try:
+                application = STORE.save_application(selected_resume_snapshot(payload))
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+            else:
+                self.send_json({"ok": True, "application": application}, 201)
+            return
         if path == "/api/interviews":
             error = validate_interview(payload, require_transcript=True)
             if error:
                 self.send_json({"ok": False, "error": error}, 400)
                 return
-            self.send_json({"ok": True, "interview": STORE.create(payload)}, 201)
+            try:
+                record, created = STORE.create_with_status(selected_resume_snapshot(payload))
+            except PracticeCaseExists as exc:
+                self.send_json({"ok": False, "code": "practice_case_exists", "interview_id": exc.interview_id,
+                                "error": str(exc)}, 409)
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+            else:
+                body = {"ok": True, "interview": record}
+                if not created:
+                    body["reused"] = True
+                self.send_json(body, 201 if created else 200)
             return
         if path == "/api/interviews/demo":
-            sample = sample_reviewed_interview()
-            review = sample.pop("review", None)
-            created = STORE.create(sample)
-            if review:
-                created = STORE.save_review(created["id"], review) or created
-            self.send_json({"ok": True, "interview": created}, 201)
+            record, created = STORE.load_demo(sample_reviewed_interview())
+            self.send_json({"ok": True, "interview": record, "reused": not created}, 201 if created else 200)
             return
         if path == "/api/resumes":
             error = self.validate_resume(payload)
@@ -951,20 +1095,26 @@ class AssistantHandler(BaseHTTPRequestHandler):
             resume = str(payload.get("resume_context", "")).strip()
             iid = str(payload.get("interview_id", "")).strip()
             sources = payload.get("research_context") if isinstance(payload.get("research_context"), list) else []
-            if iid:
-                record = STORE.get(iid)
-                if record:
-                    jd = jd or str(record.get("job_description", ""))
-                    resume = resume or str(record.get("resume_context", ""))
-                    sources = sources or reconcile_research_context(record.get("research_context", []))
+            record = (STORE.get(iid) or {}) if iid else {}
+            if record:
+                # Honour an explicitly cleared field in the editor.
+                if "job_description" not in payload:
+                    jd = str(record.get("job_description", ""))
+                if "resume_context" not in payload:
+                    resume = str(record.get("resume_context", ""))
+                if "research_context" not in payload:
+                    sources = reconcile_research_context(record.get("research_context", []))
             sources = reconcile_research_context(sources)
             try:
-                model = build_model()
+                model = build_model() if jd.strip() and resume.strip() else None
                 analysis = payload.get("jd_analysis") if isinstance(payload.get("jd_analysis"), dict) else {}
-                if iid and record:
-                    analysis = analysis or record.get("jd_analysis") or {}
-                prompt_sources = sources + RESEARCH_STORE.approved_for(str(payload.get("company", "")), str(payload.get("role", "")))
-                result = generate_note_questions(model, jd, resume, prompt_sources, analysis)
+                if "jd_analysis" not in payload and record.get("job_description") == jd:
+                    analysis = record.get("jd_analysis") or {}
+                prompt_sources = (sources + RESEARCH_STORE.approved_for(str(payload.get("company", "")), str(payload.get("role", "")))) if jd else []
+                role = str(payload.get("role", record.get("role", "")))[:120]
+                mode = resolve_mode({"role": role, "jd_analysis": analysis,
+                                     "coaching_mode": payload.get("coaching_mode", record.get("coaching_mode", "auto"))})
+                result = generate_note_questions(model, jd, resume, prompt_sources, analysis, mode=mode, role=role)
                 approved_count = sum(
                     1 for item in prompt_sources
                     if isinstance(item, dict)
@@ -979,6 +1129,8 @@ class AssistantHandler(BaseHTTPRequestHandler):
                         "approved_count": approved_count,
                         "mode": "jd_and_research" if prompt_sources else "jd_resume_fallback",
                         "note": (
+                            "以下是通用回忆题，由本机提供。" if not jd else
+                            "以下问题由本机根据岗位材料整理，公开线索不进入本场表现证据。" if not resume else
                             "公开线索只影响追问方向，不进入本场表现证据。"
                             if prompt_sources else "未获取到公开研究线索，本次问题仅基于 JD 与简历。"
                         ),
@@ -990,19 +1142,40 @@ class AssistantHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "速记问卷生成失败，请检查 Gemini 网络与配额后重试。"}, 502)
             return
         if path == "/api/growth-report":
-            records = STORE.records()
-            if not any(isinstance(record.get("review"), dict) for record in records):
-                self.send_json({"ok": False, "error": "至少先完成一场面试复盘，才能生成阶段报告。"}, 400)
-                return
             try:
+                records = STORE.records()
+                try:
+                    scope, selected, _ = growth_population(records, payload.get("scope"))
+                except ValueError as exc:
+                    self.send_json({"ok": False, "error": str(exc)}, 400)
+                    return
+                memory = build_candidate_memory(records, MEMORY_OVERRIDES.for_scope(scope), scope=scope)
+                if memory["stage"] == "cold_start":
+                    message = "至少需要两场有材料依据的复盘，才能生成成长报告。"
+                    if memory["stale_review_count"]:
+                        message += "部分档案的面试材料已更新，请重新复盘。"
+                    if memory["insufficient_evidence_review_count"]:
+                        message += "部分复盘缺少问答或原文依据，请核对本场材料后重新复盘。"
+                    self.send_json({"ok": False, "code": "insufficient_reviews", "error": message}, 400)
+                    return
                 model = build_model()
-                memory = build_candidate_memory(records, MEMORY_OVERRIDES.list())
-                report = generate_growth_report(model, records, memory)
+                report = generate_growth_report(model, selected, memory)
+                current_scope, current, _ = growth_population(STORE.records(), payload.get("scope"))
+                if current_scope != scope or report_source_version(current, MEMORY_OVERRIDES.for_scope(scope)) != memory["report_version"]:
+                    self.send_json({"ok": False, "code": "report_sources_changed", "error": "生成期间复盘资料发生变化，请按最新资料重新生成。"}, 409)
+                    return
+                STORE.growth_practice.attach(report, selected)
+            except StoreDataError:
+                raise  # Preserve the shared store-recovery response.
+            except ModelNotConfiguredError as exc:
+                self.send_json({"ok": False, "code": "model_not_configured", "error": str(exc)}, 503)
+            except GrowthModelError as exc:
+                self.send_json({"ok": False, "code": "model_service_error", "error": str(exc)}, 502)
+            except Exception as exc:
+                OP_LOG.emit("growth_report_error", {"route": path, "error_code": type(exc).__name__})
+                self.send_json({"ok": False, "code": "internal_error", "error": "生成成长报告时出现程序内部错误。"}, 500)
+            else:
                 self.send_json({"ok": True, "report": report, "memory": memory})
-            except RuntimeError as exc:
-                self.send_json({"ok": False, "error": str(exc)}, 503)
-            except Exception:
-                self.send_json({"ok": False, "error": "阶段报告生成失败，请检查 Gemini 网络与配额后重试。"}, 502)
             return
         if path == "/api/extract-jd":
             raw_jd = str(payload.get("job_description", "")).strip()
@@ -1012,12 +1185,42 @@ class AssistantHandler(BaseHTTPRequestHandler):
             try:
                 model = build_model()
                 analysis = extract_job_description(model, raw_jd)
-                analysis["jd_profile"] = normalise_jd_profile(raw_jd, analysis, analysis.get("role_title", ""))
+                analysis["jd_profile"] = profile_for({"job_description": raw_jd, "jd_analysis": analysis,
+                                                     "role": payload.get("role", ""),
+                                                     "coaching_mode": payload.get("coaching_mode", "auto")})
                 self.send_json({"ok": True, "analysis": analysis, "jd_profile": analysis["jd_profile"]})
             except Exception:
                 self.send_json({"ok": False, "error": "JD 提取失败，请检查 Gemini 网络与配额后重试。"}, 502)
             return
         parts = self.path_parts(path)
+        if len(parts) == 6 and parts[:2] == ["api", "interviews"] and parts[3] == "questions" and parts[5] == "attempts":
+            try:
+                updated = STORE.add_question_attempt(parts[2], parts[4], payload.get("advice_id"), payload.get("response"),
+                                                     payload.get("comparison"), payload.get("example_counts"))
+            except GrowthPracticeChanged as exc:
+                self.send_json({"ok": False, "code": "comparison_changed", "error": str(exc)}, 409)
+                return
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            if updated is None:
+                self.send_json({"ok": False, "error": "未找到对应的题目或建议，请刷新后重试。"}, 404)
+            else:
+                self.send_json({"ok": True, "interview": updated})
+            return
+        if len(parts) == 6 and parts[:2] == ["api", "interviews"] and parts[3] == "actions" and parts[5] == "scenarios":
+            try:
+                attempts = STORE.add_scenario_attempt(parts[2], parts[4], payload)
+            except InterviewEditConflict as exc:
+                self.send_json({"ok": False, "error": str(exc), "code": "exercise_changed"}, 409)
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+            else:
+                if attempts is None:
+                    self.send_json({"ok": False, "error": "未找到这场面试。"}, 404)
+                else:
+                    self.send_json({"ok": True, "attempts": attempts})
+            return
         if len(parts) == 6 and parts[:2] == ["api", "interviews"] and parts[3] == "actions" and parts[5] == "attempts":
             try:
                 updated = STORE.add_action_attempt(
@@ -1042,6 +1245,10 @@ class AssistantHandler(BaseHTTPRequestHandler):
             if record is None:
                 self.send_json({"ok": False, "error": "未找到这场面试。"}, 404)
                 return
+            if not record.get("transcript", "").strip() and (record.get("personal_notes") or record.get("note_rehearsal")):
+                self.send_json({"ok": False, "code": "notes_only",
+                                "error": "面后速记已单独保存。请补充现场问答后再复盘，速记和改答不参与评分。"}, 400)
+                return
             if payload.get("async") is True:
                 try:
                     task = TASKS.submit(
@@ -1060,6 +1267,8 @@ class AssistantHandler(BaseHTTPRequestHandler):
                 return
             try:
                 self.send_json({"ok": True, **run_review_request(parts[2], payload)})
+            except GeminiLocationError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 502)
             except ValueError as exc:
                 self.send_json({"ok": False, "error": str(exc)}, 400)
             except RuntimeError as exc:
@@ -1116,7 +1325,11 @@ class AssistantHandler(BaseHTTPRequestHandler):
             if title is not None and len(str(title).strip()) > 160:
                 self.send_json({"ok": False, "error": "缺口名称过长。"}, 400)
                 return
-            record = MEMORY_OVERRIDES.upsert(gap_key, title=title, ignored=payload.get("ignored") is True)
+            scope = parse_qs(urlparse(self.path).query).get("scope", ["personal"])[0]
+            if scope not in {"personal", "practice"} or gap_key.startswith("practice/") or len(scoped_gap_key(gap_key, scope)) > 180:
+                self.send_json({"ok": False, "error": "记忆范围或缺口标识无效。"}, 400)
+                return
+            record = MEMORY_OVERRIDES.upsert(scoped_gap_key(gap_key, scope), title=title, ignored=payload.get("ignored") is True)
             self.send_json({"ok": True, "override": record})
             return
         if len(parts) == 3 and parts[:2] == ["api", "resumes"]:
@@ -1155,11 +1368,18 @@ class AssistantHandler(BaseHTTPRequestHandler):
             return
         # An existing record may have had its raw transcript intentionally
         # cleared. Metadata, outcome and governance must remain editable.
-        error = validate_interview(payload, require_transcript=False)
+        error = None if "expected_fields" in payload else validate_interview(payload, require_transcript=False)
         if error:
             self.send_json({"ok": False, "error": error}, 400)
             return
-        record = STORE.update(parts[2], payload)
+        try:
+            record = STORE.update(parts[2], selected_resume_snapshot(payload))
+        except InterviewEditConflict as exc:
+            self.send_json({"ok": False, "code": "interview_edit_conflict", "error": str(exc)}, 409)
+            return
+        except ValueError as exc:
+            self.send_json({"ok": False, "error": str(exc)}, 400)
+            return
         if record is None:
             self.send_json({"ok": False, "error": "未找到这场面试。"}, 404)
         else:
@@ -1176,13 +1396,28 @@ class AssistantHandler(BaseHTTPRequestHandler):
         parts = self.path_parts(urlparse(self.path).path)
         if len(parts) == 4 and parts[:3] == ["api", "memory", "gaps"]:
             gap_key = unquote(parts[3]).strip()
-            if not MEMORY_OVERRIDES.delete(gap_key):
+            scope = parse_qs(urlparse(self.path).query).get("scope", ["personal"])[0]
+            if scope not in {"personal", "practice"} or gap_key.startswith("practice/"):
+                self.send_json({"ok": False, "error": "记忆范围或缺口标识无效。"}, 400)
+                return
+            if not MEMORY_OVERRIDES.delete(scoped_gap_key(gap_key, scope)):
                 self.send_json({"ok": False, "error": "未找到缺口治理记录。"}, 404)
                 return
             self.send_json({"ok": True, "deleted": gap_key})
             return
         if len(parts) != 3:
             self.send_json({"ok": False, "error": "接口不存在。"}, 404)
+            return
+        if parts[:2] == ["api", "applications"]:
+            try:
+                removed = STORE.delete_application(parts[2])
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 409)
+            else:
+                if removed:
+                    self.send_json({"ok": True, "deleted": parts[2]})
+                else:
+                    self.send_json({"ok": False, "error": "未找到这份岗位申请。"}, 404)
             return
         stores = {"interviews": STORE, "resumes": RESUME_STORE, "research": RESEARCH_STORE}
         if parts[0:2] != ["api", "interviews"] and parts[0:2] != ["api", "resumes"] and parts[0:2] != ["api", "research"]:
@@ -1248,7 +1483,7 @@ class AssistantHandler(BaseHTTPRequestHandler):
         if not str(payload.get("name", "")).strip():
             return "请填写简历版本名称。"
         if len(str(payload.get("content", "")).strip()) < 30:
-            return "请粘贴至少一段简历内容。"
+            return "请填写至少 30 个字的简历正文。"
         return None
 
     def handle_resume_file_upload(self) -> None:
@@ -1288,6 +1523,20 @@ class AssistantHandler(BaseHTTPRequestHandler):
         if not self.require_write():
             return
         parts = self.path_parts(urlparse(self.path).path)
+        if len(parts) == 3 and parts[:2] == ["api", "applications"]:
+            payload = self.read_json_body()
+            if payload is None:
+                return
+            try:
+                application = STORE.save_application(selected_resume_snapshot(payload), parts[2])
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            if application is None:
+                self.send_json({"ok": False, "error": "未找到这份岗位申请。"}, 404)
+            else:
+                self.send_json({"ok": True, "application": application})
+            return
         if len(parts) != 5 or parts[:2] != ["api", "interviews"] or parts[3] != "actions":
             self.send_json({"ok": False, "error": "接口不存在。"}, 404)
             return
@@ -1439,21 +1688,26 @@ class AssistantHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
-    def send_file(self, path: str, content_type: str) -> None:
+    def send_file(self, path: str, content_type: str, *, offer_workbench: bool = False) -> None:
         if not os.path.isfile(path):
             self.send_error(404, "Static file not found")
             return
         with open(path, "rb") as handle:
             body = handle.read()
+        if offer_workbench:
+            # The standalone file and the public demo have no writable destination.
+            body = body.replace(b'id="return-app" hidden', b'id="return-app"', 1)
         self.send_response(200)
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def send_json(self, payload: Dict[str, Any], status: int = 200) -> None:
+    def send_json(self, payload: Any, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1470,14 +1724,14 @@ class AssistantHandler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Autumn PM interview assistant")
+    parser = argparse.ArgumentParser(description="Interview Coach")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     args = parser.parse_args()
     validate_bind_security(args.host)
     seed_demo_data()
     server = ThreadingHTTPServer((args.host, args.port), AssistantHandler)
-    print("Autumn PM interview assistant running at http://%s:%s" % (args.host, args.port))
+    print("Interview Coach running at http://%s:%s" % (args.host, args.port))
     if DEMO_MODE:
         print("Demo mode: read-only for visitors; writes need APP_ACCESS_TOKEN.")
     print("Press Ctrl-C to stop.")

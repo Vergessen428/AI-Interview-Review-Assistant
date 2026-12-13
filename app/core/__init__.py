@@ -1,1 +1,1 @@
-"""Core package for the Autumn PM interview assistant."""
+"""Core package for the Interview Coach."""

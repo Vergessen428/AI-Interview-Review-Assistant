@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from .data_retention import excerpt_eligible
 from .local_store import read_json_value
 from .research_grounding import calculate_relevance, is_allowed_public_post_url, is_allowed_public_url
 
@@ -112,10 +113,7 @@ class ResearchStore:
         with self._lock:
             records = self._read_all()
             for record in records:
-                marker = str(record.get("published_date") or record.get("updated_at") or "")
-                if before and marker and marker >= before:
-                    continue
-                if not str(record.get("source_text", "")) and not str(record.get("comments_text", "")):
+                if not excerpt_eligible(record, before):
                     continue
                 record["source_text"] = ""
                 record["comments_text"] = ""
@@ -267,8 +265,9 @@ class ResearchStore:
                 break
         return selected
 
-    def stats(self) -> Dict[str, int]:
-        records = self.list()
+    def stats(self, records: Optional[List[Dict[str, Any]]] = None) -> Dict[str, int]:
+        if records is None:
+            records = self.list()
         return {
             "total": len(records),
             "usable": len([item for item in records if self._is_usable(item)]),

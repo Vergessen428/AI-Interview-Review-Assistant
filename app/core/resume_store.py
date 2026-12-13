@@ -11,6 +11,9 @@ from typing import Any, Dict, List, Optional
 from .local_store import read_json_value
 
 
+MAX_RESUME_CHARS = 24000
+
+
 class ResumeStore:
     def __init__(self, path: str) -> None:
         self.path = path
@@ -71,7 +74,7 @@ class ResumeStore:
         return {
             "name": str(payload.get("name", "")).strip()[:120],
             "target_role": str(payload.get("target_role", "")).strip()[:120],
-            "content": str(payload.get("content", "")).strip()[:24000],
+            "content": str(payload.get("content", "")).strip()[:MAX_RESUME_CHARS],
         }
 
     def _summary(self, record: Dict[str, Any]) -> Dict[str, Any]:
