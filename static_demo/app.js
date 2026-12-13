@@ -118,6 +118,11 @@ function chapterItem(chapter) {
   return visibleSteps.find(item => item.after.interview_id === chapter.round && item.target_key.startsWith(chapter.topic));
 }
 
+function transferSource() {
+  const chapter = chapters.find(ch => ch.id === 'check');
+  return chapter && chapterItem(chapter)?.after;
+}
+
 function showStory(id) {
   const current = chapters.find(ch => ch.id === id) || chapters[0];
   const item = chapterItem(current);
@@ -136,7 +141,9 @@ function showStory(id) {
       </div>
     </section>
     <nav class="chapters" aria-label="三轮面试回放">${chapters.map((ch,i) =>
-      `<a href="${chapterLink(ch.id)}" ${ch === current ? 'aria-current="step"' : ''}><span>${number(i)}</span>${e(ch.nav)}</a>`).join('')}</nav>
+      `<a href="${chapterLink(ch.id)}" ${ch === current ? 'aria-current="step"' : ''}><span>${number(i)}</span>${e(ch.nav)}</a>`).join('')}
+      ${transferSource() ? `<a class="transfer-link" href="#review/transfer">换个条件再答 ${arrow}</a>` : ''}
+    </nav>
     <section id="comparison" aria-label="两场问答对照"></section>
     <section class="lesson" id="lesson">
       <span class="lesson-icon"><svg viewBox="0 0 24 24"><path d="M9 18h6m-5 3h4M9 15c0-2-4-3-4-7a7 7 0 0 1 14 0c0 4-4 5-4 7M12 15v-5m-2-2 2 2 2-2"/></svg></span>
@@ -212,6 +219,13 @@ function renderGrowth(asOf) {
       link.className = 'text-link';
       link.href = chapterLink('repeat');
       link.textContent = '回看两次用错分母的原话 →';
+      row.append(link);
+    }
+    if (chapter?.id === 'check') {
+      const link = document.createElement('a');
+      link.className = 'text-link';
+      link.href = chapterLink('transfer');
+      link.textContent = '换个条件再答 →';
       row.append(link);
     }
     $('#observations').append(row);
@@ -352,8 +366,9 @@ function render(route, restoring = false) {
   const [page, id, part] = route.split('/');
   const pages = {review: '面试复盘', research: '面经资料库', growth: '成长报告', resume: '简历库'};
   const round = page === 'case' && byID.get(id);
+  const transfer = page === 'review' && id === 'transfer' && transferSource();
   const view = Object.hasOwn(pages, page) ? page : 'review';
-  const title = round ? titleOf(round) : page === 'materials' ? '单场手记' : pages[view];
+  const title = round ? titleOf(round) : transfer ? '换个条件再答' : page === 'materials' ? '单场手记' : pages[view];
   const workbench = $('#return-app');
   if (!workbench.hidden) {
     workbench.href = round ? '../#practice/' + round.id : '../';
@@ -367,9 +382,10 @@ function render(route, restoring = false) {
   }
   const back = $('#back');
   back.hidden = !round && view === 'review' && page !== 'materials' && (!id || id === 'opening');
-  back.textContent = '← ' + (history.state?.fromLabel || '返回三轮回放');
-  back.onclick = () => history.state?.from ? history.back() : go('review', true);
+  back.textContent = '← ' + (history.state?.fromLabel || (transfer ? '返回三面的验证' : '返回三轮回放'));
+  back.onclick = () => history.state?.from ? history.back() : go(transfer ? 'review/check' : 'review', true);
   if (round) renderCase(round, part);
+  else if (transfer) showTransfer(transfer);
   else if (page === 'growth') renderGrowth(id);
   else if (page === 'research') renderResearch();
   else if (page === 'resume') renderResume();
@@ -392,7 +408,8 @@ function go(to, replace = false) {
   } else {
     history.replaceState({...history.state, y:window.scrollY}, '', '#' + from);
     const previousChapter = chapters.find(ch => chapterLink(ch.id) === '#' + from);
-    const fromLabel = previousChapter ? '返回' + previousChapter.nav : from.startsWith('review') ? '返回三轮回放'
+    const fromLabel = previousChapter ? '返回' + previousChapter.nav : from === 'review/transfer' ? '返回换题练习'
+      : from.startsWith('review') ? '返回三轮回放'
       : from.startsWith('case/') ? '返回单场复盘' : '返回' + $('#page-title').textContent;
     history.pushState({from, fromLabel}, '', '#' + to);
   }

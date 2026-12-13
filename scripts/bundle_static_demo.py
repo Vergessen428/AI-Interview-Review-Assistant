@@ -51,7 +51,7 @@ def build_html():
 def kit_paths():
     yield "app/web_app.py"
     for name in """
-        __init__ action_validation applications audio_transcription coaching_evidence
+        __init__ action_evidence action_validation target_retrieval memory_context applications audio_transcription coaching_evidence
         conversion_formula data_lifecycle data_retention demo_interview demo_scoring
         growth_comparison growth_memory growth_practice interview_review interview_store
         local_store memory_override_store model_provider models multipart operational_log
@@ -62,7 +62,7 @@ def kit_paths():
         yield f"app/core/{name}.py"
     for name in """
         app.js case-import.js home.css index.html interview-changes.js material-drafts.js
-        question-revisit.js styles.css workspace-desk.jpg cases/catalog.json
+        question-revisit.js review-sources.js styles.css workspace-desk.jpg cases/catalog.json
     """.split():
         yield f"app/web/{name}"
     catalog = json.loads((ROOT / "app/web/cases/catalog.json").read_text(encoding="utf-8"))
@@ -91,13 +91,14 @@ READ_ME = """秋招助手 · 三轮回放与可保存练习
 
 看演示
 解压后双击 Autumn-PM-Coach.html，用浏览器打开。无需网络或模型密钥。
-先看「随机分组」从补答变成首答，再试答报名率，最后切换成长报告的截止轮次。
+先看「随机分组」从补答变成首答，再试答报名率。点「换个条件再答」，练习分组时点改变后怎样选分母。
 这里的五场面试都是合成练习，评语来自历史 Gemini 复盘。演示页刷新后清空试答。
 
 保存自己的练习
 需要 Python 3，建议 3.12。在 Mac 上双击「启动练习.command」，或在解压目录运行
 APP_DEMO_MODE=0 APP_PRACTICE_WORKSPACE=1 python3 -B app/web_app.py --host 127.0.0.1 --port 8777
 启动成功后打开 http://127.0.0.1:8777/ ，在首页点「试答这道题」。终端按 Control+C 停止。
+打开二面或三面，点「查看与本场相关的旧练习」可回看原话。现场问答和面后回忆分开保存，速记不会计入评分。
 下次在同一目录启动即可继续。这个版本没有附带模型密钥，查看历史复盘和试答无需密钥。
 
 请保留原始压缩包。工作台启动后会把你的练习保存在 app/data/practice/ 下。

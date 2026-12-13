@@ -69,6 +69,7 @@ function startPractice(round, question, options = {}) {
     } else {
       const criteria = probe ? ['有没有明确说他仍进原组的分母？', '有没有解释只保留收到通知的人，会筛掉哪一类用户？']
         : action?.success_criteria?.length ? action.success_criteria : [question.next_practice];
+      const transfer = probe && transferSource();
       feedback.className = 'self-check';
       feedback.innerHTML = `<h3>对照这次试答</h3>
         <p class="your-answer">${e(draft.text)}</p>
@@ -76,7 +77,11 @@ function startPractice(round, question, options = {}) {
         <p>${e(candidate.text)}</p>
         <strong>回读时检查</strong>
         <ul>${criteria.map(c => '<li>' + e(c) + '</li>').join('')}</ul>
-        <a class="text-link" href="${linkFor(round,question)}">回看整道题 ${arrow}</a>`;
+        <div class="row-links">
+          <a class="text-link" href="${linkFor(round,question)}">回看整道题 ${arrow}</a>
+          ${round.id === transfer?.interview_id && question.question_id === transfer.question_id
+            ? `<a class="text-link" href="#review/transfer">换个条件再答 ${arrow}</a>` : ''}
+        </div>`;
     }
   }
   function remember() {
@@ -110,4 +115,112 @@ function startPractice(round, question, options = {}) {
     focusAnswer();
   };
   if (draft.checked) showFeedback();
+}
+
+// A hypothetical follow-up. Neither the numbers nor the visitor's choice are
+// part of the historical interview, score or cross-round evidence.
+function showTransfer(source) {
+  const round = roundFor(source);
+  const question = questionFor(source);
+  const key = [round.id, question.question_id, question.advice_id, 'transfer'].join('/');
+  const reminder = {assigned:1000, visitors:800, signups:120};
+  const control = {assigned:1000, visitors:400, signups:100};
+  const options = [['visitors','打开过活动页的用户'], ['assigned','最初随机分组的所有用户']];
+  const format = value => value.toLocaleString('zh-CN');
+  const timing = (title, steps) => `<p><b>${title}</b>${steps.join(arrow)}</p>`;
+  content.innerHTML = `
+    <section class="transfer-head" aria-labelledby="headline">
+      <div>
+        <div class="eyeline"><span></span>校园活动项目 · 三面加练</div>
+        <h2 id="headline">提醒提前发，报名率怎么算？</h2>
+        <p>这次在学生访问活动页之前就随机分组，只给提醒组发消息。</p>
+      </div>
+      <div class="transfer-order">
+        ${timing('三面',['访问','分组','提醒'])}
+        ${timing('这次',['分组','提醒','访问'])}
+      </div>
+    </section>
+    <div class="story-foot">
+      <span>合成新题 · 不计入面试场次和评分</span>
+      <a href="${linkFor(round,question)}" class="text-link">查看三面原问 ${arrow}</a>
+    </div>
+    <div class="transfer-grid">
+      <section class="paper transfer-data">
+        <div class="line-head"><h3>七天内的报名情况</h3><small>按用户去重</small></div>
+        <table aria-label="各组分配、访问和报名人数">
+          <thead><tr><th scope="col">人数</th><th scope="col">提醒组</th><th scope="col">对照组</th></tr></thead>
+          <tbody>${[['assigned','随机分组'],['visitors','访问活动页'],['signups','报名成功']].map(([field,name]) =>
+            `<tr><th scope="row">${name}</th><td id="reminder-${field}">${format(reminder[field])}</td><td>${format(control[field])}</td></tr>`).join('')}
+          </tbody>
+        </table>
+        <p class="meta">两组看到相同的活动内容，报名都需要打开活动页。</p>
+        <div class="transfer-test" hidden>
+          <label for="transfer-slider">只改提醒组的访问人数 <output id="transfer-visits" for="transfer-slider"></output></label>
+          <input id="transfer-slider" type="range" min="${reminder.signups}" max="${reminder.assigned}" step="10">
+          <small>保持报名人数不变，试着拖到 480 人。哪种算法的结论变了？</small>
+        </div>
+      </section>
+      <section class="paper transfer-task" aria-label="选择分母与练习反馈"></section>
+    </div>`;
+
+  const task = $('.transfer-task');
+  const slider = $('#transfer-slider');
+  const counterfactual = $('.transfer-test');
+  function choose() {
+    counterfactual.hidden = true;
+    $('#reminder-visitors').textContent = format(reminder.visitors);
+    task.innerHTML = `<div class="eyeline">模拟追问</div>
+      <h2>要判断给这批人发提醒能否增加报名，你会选谁做分母？</h2>
+      <p>先想一句理由，再选一个算法看结果。</p>
+      ${options.map(([id, label], i) => `<button type="button" data-denominator="${id}">
+        <b>${i ? 'B' : 'A'}</b>${label} ${arrow}</button>`).join('')}`;
+    for (const button of task.querySelectorAll('button')) button.onclick = () => {
+      const draft = {choice:button.dataset.denominator, visits:reminder.visitors};
+      attempts.set(key, draft);
+      explain(draft);
+      $('#transfer-result').focus({preventScroll:true});
+      task.scrollIntoView({block:'nearest', behavior:'instant'});
+    };
+  }
+
+  function explain(draft) {
+    const correct = draft.choice === 'assigned';
+    task.innerHTML = `<div class="eyeline">你选了${correct ? '最初分组的所有用户' : '打开过活动页的用户'}</div>
+      <h2 id="transfer-result" tabindex="-1">${correct ? '选对了，保留最初分组' : '只看访客，会漏掉提醒带来的变化'}</h2>
+      <p>三面在首次访问时才分组。这次提醒可能改变谁来访问。要判断整批人的效果，分母应保留所有随机分组的人。</p>
+      <div class="transfer-results">${options.map(([id]) => `
+        <div><strong>${id === 'visitors' ? '只看访客' : '按原分组'}</strong>
+        <b id="${id}-difference"></b><small id="${id}-calculation"></small></div>`).join('')}</div>
+      <small>差值为提醒组减对照组。是否扩大还要看不确定性和打扰成本。</small>
+      <div class="foot-row">
+        <button type="button" class="outline" id="transfer-retry">重新作答</button>
+        <a class="text-link" href="#growth">查看成长报告 ${arrow}</a>
+      </div>`;
+    counterfactual.hidden = false;
+    slider.value = draft.visits;
+    slider.oninput = () => {
+      draft.visits = slider.valueAsNumber;
+      $('#transfer-visits').value = format(draft.visits) + ' 人';
+      $('#reminder-visitors').textContent = format(draft.visits);
+      for (const [id] of options) {
+        const base = id === 'visitors' ? draft.visits : reminder.assigned;
+        const rate = 100 * reminder.signups / base;
+        const other = 100 * control.signups / control[id];
+        const diff = rate - other;
+        const sign = diff > 0 ? '+' : diff < 0 ? '−' : '';
+        $('#' + id + '-difference').textContent = sign + Number(Math.abs(diff).toFixed(1)) + ' 个百分点';
+        $('#' + id + '-calculation').textContent =
+          `${reminder.signups} ÷ ${format(base)} = ${Number(rate.toFixed(1))}%　对照组 ${control.signups} ÷ ${format(control[id])} = ${other}%`;
+      }
+    };
+    slider.oninput();
+    $('#transfer-retry').onclick = () => {
+      attempts.delete(key);
+      choose();
+      task.querySelector('button').focus();
+    };
+  }
+
+  if (attempts.has(key)) explain(attempts.get(key));
+  else choose();
 }

@@ -15,9 +15,22 @@ _PROBE_WORDING = re.compile(r"^(?:为什么(?:呢|这么说|这样做)?$|(?:那|
 _INTERVIEWERS = {"面试官", "面试官追问", "提问者", "追问", "问", "q", "interviewer"}
 
 
+# Older clients appended generated questions and retrospective answers as Q/A.
+# Only a standalone, reserved section header is a boundary, never inline words.
+_NOTE_HEADER = re.compile(r"(?m)^[ \t\ufeff]*【面后速记】[ \t\r]*$")
+
+
+def split_material(transcript):
+    text = str(transcript or "")
+    marker = _NOTE_HEADER.search(text)
+    if marker:
+        return text[:marker.start()].rstrip(), text[marker.end():].strip()
+    return text, None
+
+
 def transcript_turns(transcript):
     turns = []
-    lines = str(transcript or "").lstrip("\ufeff").splitlines()
+    lines = split_material(transcript)[0].lstrip("\ufeff").splitlines()
     for line, raw in enumerate(lines, 1):
         raw = raw.strip()
         if _SRT_TIMELINE.fullmatch(raw):
@@ -78,6 +91,7 @@ def complete_block_questions(transcript, questions, outline=None):
     """Restore omitted openings only when the author clearly separates questions and labels probes."""
     if not isinstance(transcript, str) or "追问" not in transcript:
         return questions
+    transcript = split_material(transcript)[0]
     outline = outline or labelled_question_outline(transcript)
     if outline:
         blocks = {question_text(item["question"]): (item["question"], item["first_answer"]) for item in outline}
@@ -314,7 +328,7 @@ def evidence_verifier(transcript: str):
     hard backend gate: anything that cannot be located in the transcript is replaced with an explicit
     marker instead of being presented as if it were a real quote.
     """
-    haystack = _evidence_normalise(transcript or "")
+    haystack = _evidence_normalise(split_material(transcript)[0])
 
     def verify(raw_evidence) -> str:
         evidence = str(raw_evidence or "").strip()[:1000]

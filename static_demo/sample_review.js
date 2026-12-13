@@ -768,6 +768,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
     "has_review": true,
     "review_stale": false,
     "needs_review_evidence": false,
+    "notes_only": false,
     "preview_question": "",
     "action_count": 2,
     "open_actions": 2,
@@ -779,7 +780,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
   },
   "memory": {
     "memory_version": "1.4",
-    "report_version": "37e8ad58ab124c500a42ece0fa0c5373084ddb9351927dcb4bdec43f57f9bbef",
+    "report_version": "769c8f3f1b81514aef09ae55808b3b96939ae2604bff881977c49fb86ad58c8b",
     "reviewed_interviews": 1,
     "scope": "practice",
     "scope_counts": {
@@ -1121,7 +1122,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
     "comparability": "comparable",
     "audit": {
       "aggregation": "deterministic",
-      "algorithm_version": "growth-memory-1.8.0",
+      "algorithm_version": "growth-memory-1.9.0",
       "replayable": true,
       "input_count": 1,
       "inputs": [

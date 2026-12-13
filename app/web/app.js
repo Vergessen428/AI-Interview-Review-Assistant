@@ -1,7 +1,7 @@
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const interviewForm = $('#interview-form');
-const interviewFields = ['company', 'role', 'round_name', 'date', 'status', 'outcome', 'job_description', 'resume_context', 'transcript', 'personal_notes'];
+const interviewFields = ['company', 'role', 'round_name', 'date', 'status', 'outcome', 'job_description', 'resume_context', 'transcript', 'personal_notes', 'note_rehearsal'];
 const app = { reviewHome: true, applications: [], applicationId: '', resumeName: '', selectedId: null, current: null, interviews: [], resumes: [], research: [], researchCandidates: [], resumeId: '', jdAnalysis: null, selectedAudio: null, selectedResumeFile: null, editingResumeId: null, editingResearchId: null, pendingResearchMeta: null, noteQuestions: [], activeTask: null };
 const ACCESS_TOKEN_KEY = 'autumn-assistant-access-token';
 function provenanceLabel(value) { return ({ auto_fetched_unverified: '自动读取 · 未人工确认', manual_check_required: '需人工打开 / 摘录', citation_verified: '搜索引用已核对' })[value] || '来源状态未知'; }
@@ -68,7 +68,7 @@ const SENSITIVE_PATTERNS = [
 function updateSensitiveWarning() {
   const warning = $('#sensitive-warning');
   if (!warning) return;
-  const material = ['job_description', 'resume_context', 'transcript', 'personal_notes']
+  const material = ['job_description', 'resume_context', 'transcript', 'personal_notes', 'note_rehearsal']
     .map(name => field(name)?.value || '').join('\n');
   const labels = SENSITIVE_PATTERNS.filter(([, pattern]) => pattern.test(material)).map(([label]) => label);
   warning.hidden = !labels.length;
@@ -254,6 +254,7 @@ function reviewIsUsable(row) {
   return Boolean(row?.has_review && !row.review_stale && !evidenceNeeded(row));
 }
 function archiveReviewLabel(row) {
+  if (row.notes_only) return '面后速记';
   if (row.review_stale) return '材料已更新，待复盘';
   if (evidenceNeeded(row)) return '待补材料';
   return row.has_review ? '已复盘' : '待复盘';
@@ -523,12 +524,15 @@ function renderWorkspaceHome() {
     : next ? [next.company, next.role, next.application_team, next.round_name, next.date].filter(Boolean).join(' · ')
     : '录下原问和首答，从面试官的下一句追问里，找到值得重练的一步。';
   const main = $('#home-continue');
-  main.textContent = draft ? '继续编辑' : next ? (resume ? '打开这场复盘' : evidenceNeeded(next) ? '补录本场材料' : '打开面试材料') : '录入第一场面试';
+  main.textContent = draft ? '继续编辑' : next ? (resume ? '打开这场复盘' : next.notes_only ? '继续面后练习' : evidenceNeeded(next) ? '补录本场材料' : '打开面试材料') : '录入第一场面试';
   main.onclick = async () => {
     if (draft && draft.key !== 'new') return openMaterialDraft(draft.key);
     if (draft || !next) return openNewInterview();
     await openHomeRound(next);
-    if (!resume && app.selectedId === next.id) editRoundTranscript();
+    if (!resume && app.selectedId === next.id) {
+      if (next.notes_only) field('note_rehearsal').focus();
+      else editRoundTranscript();
+    }
   };
   const secondary = $('#home-secondary');
   secondary.hidden = Boolean(draft || next);
@@ -691,7 +695,7 @@ function resetInterview() {
   clearRoundInputs();
   interviewFields.forEach(name => field(name).value = name === 'status' ? '待复盘' : '');
   field('transcript').required = true;
-  $('#historical-notes').hidden = true;
+  $('#after-notes').open = false;
   $('#case-materials').open = false;
   $('#resume-select').value = '';
   $('#resume-preview').textContent = '选择一份简历；保存面试时会记录当时的内容快照。';
@@ -714,7 +718,7 @@ function resetInterview() {
 function canReplayCase(payload) {
   return payload.practice_case_id && app.caseDraft?.transcript === payload.transcript.trim() &&
     app.caseDraft.job_description === payload.job_description.trim() && !payload.resume_id &&
-    !payload.resume_context && !payload.personal_notes && !payload.jd_analysis && !payload.research_context?.length;
+    !payload.resume_context && !payload.personal_notes && !payload.note_rehearsal && !payload.jd_analysis && !payload.research_context?.length;
 }
 
 function updateCaseSaveState() {
@@ -731,6 +735,7 @@ function updateCaseSaveState() {
   generate.dataset.label = available || app.current?.review?.review_origin === 'practice_replay'
     ? '用模型重新复盘' : '生成 PM 复盘';
   if (!generate.disabled) generate.textContent = generate.dataset.label;
+  refreshSourceControls();
 }
 
 function setSaveState(text, kind = '') {
@@ -753,7 +758,7 @@ function clearRoundInputs() {
   app.noteQuestions = [];
   renderNoteQuestions([]);
 }
-function fillInterview(record) { field('transcript').required = !record?.id || Boolean(record.transcript); $('#historical-notes').hidden = !record?.personal_notes; renderResumeSnapshot(record); interviewFields.forEach(name => field(name).value = record?.[name] || ''); app.resumeId = record?.resume_id || ''; app.researchCandidates = record?.research_context || []; $('#resume-select').value = app.resumeId; $('#delete-interview').hidden = !record?.id; app.jdAnalysis = record?.jd_analysis || (record?.jd_profile ? { role_title: record.role, jd_profile: record.jd_profile } : null); if (app.jdAnalysis && record?.jd_profile) app.jdAnalysis.jd_profile = record.jd_profile; renderValidationHint(record); renderOutcomeFeedback(); updateSensitiveWarning(); renderJd(); renderJdResearch({ candidates: app.researchCandidates, search_meta: app.researchCandidates.length ? { result_count: app.researchCandidates.length, platform_label: '已保存线索' } : null }); $('#resume-preview').textContent = record?.resume_name ? `已关联：${record.resume_name}。此场面试已保存当时的简历快照。` : '暂未关联简历。'; }
+function fillInterview(record) { field('transcript').required = !record?.id || Boolean(record.transcript); $('#after-notes').open = Boolean(record?.personal_notes || record?.note_rehearsal); renderResumeSnapshot(record); interviewFields.forEach(name => field(name).value = record?.[name] || ''); app.resumeId = record?.resume_id || ''; app.researchCandidates = record?.research_context || []; $('#resume-select').value = app.resumeId; $('#delete-interview').hidden = !record?.id; app.jdAnalysis = record?.jd_analysis || (record?.jd_profile ? { role_title: record.role, jd_profile: record.jd_profile } : null); if (app.jdAnalysis && record?.jd_profile) app.jdAnalysis.jd_profile = record.jd_profile; renderValidationHint(record); renderOutcomeFeedback(); updateSensitiveWarning(); renderJd(); renderJdResearch({ candidates: app.researchCandidates, search_meta: app.researchCandidates.length ? { result_count: app.researchCandidates.length, platform_label: '已保存线索' } : null }); $('#resume-preview').textContent = record?.resume_name ? `已关联：${record.resume_name}。此场面试已保存当时的简历快照。` : '暂未关联简历。'; }
 async function loadInterview(id, pane) {
   const version = ++navigationVersion;
   try {
@@ -808,6 +813,7 @@ async function persistInterview(version) {
     $('#application-picker').focus();
     throw Error('找到相似岗位，请选定本轮归属，或选择作为新的岗位申请保存。');
   }
+  if (!collectNoteAnswers()) throw Error('请缩短面后速记后再保存。');
   const payload = interviewPayload();
   const update = selectedId ? changedMaterial(payload, materialBaseline) : {...payload};
   if (selectedId) {
@@ -888,6 +894,7 @@ async function persistInterview(version) {
       }
       if (Object.keys(localEdits).length) setSaveState('有未保存修改');
       else setSaveState('已保存', 'saved');
+      if ((record.personal_notes || record.note_rehearsal) && !record.transcript) renderSavedReviewState(record);
     }
     await refreshInterviews();
     return record;
@@ -952,7 +959,7 @@ function renderRoundMaterial() {
 }
 function renderSavedReviewState(record) {
   const needsEvidence = evidenceNeeded(record);
-  const label = record.review_stale ? '材料已更新，待复盘' : needsEvidence ? '待补材料'
+  const label = (record.personal_notes || record.note_rehearsal) && !record.transcript ? '仅速记 · 未评分' : record.review_stale ? '材料已更新，待复盘' : needsEvidence ? '待补材料'
     : record.review?.review_origin === 'practice_replay' ? '历史示例复盘' : record.review ? '已生成' : '等待复盘';
   setReviewState(label, record.review && !record.review_stale && !needsEvidence ? 'ready' : '');
 }
@@ -1331,6 +1338,7 @@ function renderJdCoverage(review) {
 }
 
 function renderReview(review) {
+  renderMemoryContext(app.current, review);
   renderRoundChanges();
   const root = $('#review-content'); root.replaceChildren(); root.hidden = !review; $('#review-empty').hidden = !!review; if (!review) return;
   const practice = !evidenceNeeded(app.current) && renderPracticeLead(review);
@@ -1752,7 +1760,7 @@ renderReview = review => {
     history.append(label, ...Array.from(root.children));
     const notice = document.createElement('p');
     notice.className = 'body-copy';
-    notice.textContent = '材料已更新。请用当前材料重新生成复盘，完成后这场面试会重新计入成长报告。';
+    notice.textContent = app.current?.notes_separated ? '旧档案中的面后速记已分开保存。旧评分和试答保留在下方，暂不计入成长。请核对现场问答后重新复盘。' : '材料已更新。请用当前材料重新生成复盘，完成后这场面试会重新计入成长报告。';
     root.replaceChildren(notice, history);
   }
   const occurrences = new Map();
@@ -1787,6 +1795,7 @@ async function reviewInterview() {
     toast('生成复盘前，请确认你有权使用这份面试材料。');
     return;
   }
+  if (!field('transcript').value.trim()) { toast('请先补充现场问答。只有面后回忆时，可以直接保存速记。'); return; }
   const button = $('#review-button');
   let targetId = app.selectedId;
   busy(button, true, '正在生成复盘...');
@@ -1825,11 +1834,8 @@ async function reviewInterview() {
 
 const NOTE_TYPE_CLASS = { '命中': 'hit', '补刀': 'gap', '通用': 'common' };
 async function ensureJdResearchForQuestions() { const raw = field('job_description').value.trim(); if (raw.length < 30) return; if (!app.jdAnalysis) { await extractJd(); return; } if (!app.researchCandidates.length) await autoSearchFromJd(raw, app.jdAnalysis); }
-async function generateNoteQuestions() { const version = materialVersion; const button = $('#note-questions'); busy(button, true, '正在出题...'); try { await ensureJdResearchForQuestions(); if (version !== materialVersion) return; const payload = { company: field('company').value, role: field('role').value, job_description: field('job_description').value, resume_context: field('resume_context').value, jd_analysis: app.jdAnalysis, research_context: app.researchCandidates, interview_id: app.selectedId || '' }; const data = await api('/api/note-questions', { method: 'POST', body: JSON.stringify(payload) }); if (version !== materialVersion) return; app.noteQuestions = data.questions || []; renderNoteQuestions(app.noteQuestions, data.research_meta); } catch (error) { toast(error.message); } finally { busy(button, false, ''); } }
-function renderNoteQuestions(questions, researchMeta = null) { app.noteResearchMeta = researchMeta; const panel = $('#note-questions-panel'); panel.replaceChildren(); panel.hidden = !questions.length; if (!questions.length) return; const meta = document.createElement('p'); meta.className = 'note-research-meta'; const count = Number(researchMeta?.provided_count || 0); const approved = Number(researchMeta?.approved_count || 0); meta.textContent = count ? `研究上下文：已参考 ${count} 条公开线索，其中 ${approved} 条人工确认可引用。${researchMeta?.note || '公开线索只影响追问方向，不进入本场表现证据。'}` : (researchMeta?.note || '未获取到公开研究线索，本次问题仅基于 JD 与简历。'); panel.append(meta); const skillLabels = { product_sense: '产品判断', story_ownership: '项目主导力', metrics_experiment: '指标与实验', execution_collaboration: '推进与协作', structured_communication: '结构化表达', business_context: '业务与岗位理解' }; questions.forEach(q => { const card = document.createElement('article'); card.className = 'note-question'; card.dataset.id = q.id; card.innerHTML = '<div class="note-question-head"><span class="note-badge"></span><span class="note-question-skill"></span><strong></strong></div><p class="note-why"></p><textarea rows="2" placeholder="趁记忆新鲜，简短记下..."></textarea>'; const badge = card.querySelector('.note-badge'); badge.textContent = q.type || '问题'; badge.classList.add(NOTE_TYPE_CLASS[q.type] || 'common'); card.querySelector('.note-question-skill').textContent = q.skill_id ? `能力：${skillLabels[q.skill_id] || q.skill_id}` : ''; card.querySelector('strong').textContent = q.question; const basis = q.research_basis?.length ? ` · 公开线索：${q.research_basis.join('、')}` : ''; card.querySelector('.note-why').textContent = q.why_asked ? `为什么问：${q.why_asked}${basis}` : basis; panel.append(card); }); const actions = document.createElement('div'); actions.className = 'note-questions-actions'; const merge = document.createElement('button'); merge.type = 'button'; merge.className = 'secondary-button compact-button'; merge.textContent = '把问答整理进转写'; merge.onclick = collectNoteAnswersIntoTranscript; actions.append(merge); panel.append(actions); }
-function collectNoteAnswersIntoTranscript() { const blocks = []; $$('#note-questions-panel .note-question').forEach(card => { const answer = card.querySelector('textarea').value.trim(); if (!answer) return; const question = card.querySelector('strong').textContent; blocks.push(`Q: ${question}\nA: ${answer}`); }); if (!blocks.length) { toast('先填写至少一个回答，再并入转写。'); return; } const transcript = field('transcript'); const addition = `【面后速记】\n${blocks.join('\n\n')}`; transcript.value = transcript.value.trim() ? `${transcript.value.trim()}\n\n${addition}` : addition; updateSensitiveWarning(); setSaveState('有未保存修改'); toast('已并入转写，可继续补充或生成复盘。'); }
-
-
+async function generateNoteQuestions() { if (!collectNoteAnswers()) return; const version = materialVersion; const button = $('#note-questions'); busy(button, true, '正在出题...'); try { if (field('resume_context').value.trim()) await ensureJdResearchForQuestions(); if (version !== materialVersion) return; const payload = { company: field('company').value, role: field('role').value, job_description: field('job_description').value, resume_context: field('resume_context').value, jd_analysis: app.jdAnalysis, research_context: app.researchCandidates, interview_id: app.selectedId || '' }; const data = await api('/api/note-questions', { method: 'POST', body: JSON.stringify(payload) }); if (version !== materialVersion) return; app.noteQuestions = data.questions || []; renderNoteQuestions(app.noteQuestions, data.research_meta); } catch (error) { toast(error.message); } finally { busy(button, false, ''); } }
+function renderNoteQuestions(questions, researchMeta = null) { app.noteResearchMeta = researchMeta; const panel = $('#note-questions-panel'); panel.replaceChildren(); panel.hidden = !questions.length; if (!questions.length) return; const meta = document.createElement('p'); meta.className = 'note-research-meta'; const count = Number(researchMeta?.provided_count || 0); const approved = Number(researchMeta?.approved_count || 0); meta.textContent = count ? `研究上下文：已参考 ${count} 条公开线索，其中 ${approved} 条人工确认可引用。${researchMeta?.note || '公开线索只影响追问方向，不进入本场表现证据。'}` : (researchMeta?.note || '未获取到公开研究线索，本次问题仅基于 JD 与简历。'); panel.append(meta); const skillLabels = { product_sense: '产品判断', story_ownership: '项目主导力', metrics_experiment: '指标与实验', execution_collaboration: '推进与协作', structured_communication: '结构化表达', business_context: '业务与岗位理解' }; questions.forEach(q => { const card = document.createElement('article'); card.className = 'note-question'; card.dataset.id = q.id; card.innerHTML = '<div class="note-question-head"><span class="note-badge"></span><span class="note-question-skill"></span><strong></strong></div><p class="note-why"></p><textarea rows="2" placeholder="趁记忆新鲜，简短记下..."></textarea>'; const badge = card.querySelector('.note-badge'); badge.textContent = q.type || '问题'; badge.classList.add(NOTE_TYPE_CLASS[q.type] || 'common'); card.querySelector('.note-question-skill').textContent = q.skill_id ? `能力：${skillLabels[q.skill_id] || q.skill_id}` : ''; card.querySelector('strong').textContent = q.question; const basis = q.research_basis?.length ? ` · 公开线索：${q.research_basis.join('、')}` : ''; card.querySelector('.note-why').textContent = q.why_asked ? `为什么问：${q.why_asked}${basis}` : basis; panel.append(card); }); const actions = document.createElement('div'); actions.className = 'note-questions-actions'; const merge = document.createElement('button'); merge.type = 'button'; merge.className = 'secondary-button compact-button'; merge.textContent = '整理到面后速记'; merge.onclick = () => { if (collectNoteAnswers()) field('personal_notes').focus(); }; actions.append(merge); panel.append(actions); }
 function renderResumeLinks() {
   const root = $('#resume-links');
   root.replaceChildren();
@@ -2236,7 +2242,7 @@ function appendMemoryGovernance(memory) {
     ignore.className = 'text-button';
     ignore.textContent = '忽略此缺口';
     ignore.onclick = () => {
-      if (window.confirm('忽略后，长期记忆会从聚合结果中移除它。继续吗？')) {
+      if (window.confirm('忽略后，长期记忆会移除这项缺口，后续匹配会跳过只关联这项缺口的练习。原复盘仍保留。继续吗？')) {
         saveMemoryOverride(item.gap_key, input.value.trim(), true).catch(error => toast(error.message));
       }
     };
@@ -2273,7 +2279,7 @@ function appendValidationSummary(memory) {
   $('#memory-summary').append(section);
 }
 const renderMemoryWithGovernance = renderMemory;
-function appendMemoryAudit(memory) { const events = memory.override_events || []; if (!events.length) return; const root = $('#memory-summary'); const section = document.createElement('section'); section.className = 'memory-governance'; const heading = document.createElement('p'); heading.textContent = '最近治理记录'; section.append(heading); const labels = { upsert: '修改标签', delete: '删除标签', revert: '撤销操作' }; events.slice(0, 8).forEach(event => { const row = document.createElement('div'); row.className = 'memory-audit-row'; const line = document.createElement('p'); line.textContent = `${labels[event.action] || event.action} · ${event.title || event.gap_key || '未命名缺口'} · ${event.created_at || '时间未知'}`; const button = document.createElement('button'); button.type = 'button'; button.className = 'text-button'; button.textContent = '撤销'; button.title = '撤销这次治理操作'; button.disabled = event.action === 'revert'; button.onclick = () => { if (!window.confirm('撤销后会恢复这次治理操作之前的标签状态。继续吗？')) return; api(`/api/memory/overrides/audit/${encodeURIComponent(event.id)}/revert`, { method: 'POST', body: JSON.stringify({ confirm: true }) }).then(() => refreshGrowthMemory()).catch(error => toast(error.message)); }; row.append(line, button); section.append(row); }); root.append(section); }
+function appendMemoryAudit(memory) { const events = memory.override_events || []; if (!events.length) return; const root = $('#memory-summary'); const section = document.createElement('section'); section.className = 'memory-governance'; const heading = document.createElement('p'); heading.textContent = '最近治理记录'; section.append(heading); const labels = { upsert: '修改标签', delete: '删除标签', revert: '撤销操作' }; events.slice(0, 8).forEach(event => { const row = document.createElement('div'); row.className = 'memory-audit-row'; const line = document.createElement('p'); line.textContent = `${labels[event.action] || event.action} · ${event.title || event.gap_key || '未命名缺口'} · ${event.created_at || '时间未知'}`; const button = document.createElement('button'); button.type = 'button'; button.className = 'text-button'; button.textContent = '撤销'; button.title = '撤销这次治理操作'; button.disabled = event.can_revert !== true; if (button.disabled) button.title = '仅能撤销此标签最近一次生效的修改'; button.onclick = () => { if (!window.confirm('撤销后会恢复这次治理操作之前的标签状态。继续吗？')) return; api(`/api/memory/overrides/audit/${encodeURIComponent(event.id)}/revert`, { method: 'POST', body: JSON.stringify({ confirm: true }) }).then(() => refreshGrowthMemory()).catch(error => toast(error.message)); }; row.append(line, button); section.append(row); }); root.append(section); }
 renderMemory = memory => { renderMemoryWithGovernance(memory); appendValidationSummary(memory); appendMemoryGovernance(memory); appendMemoryAudit(memory); };
 function renderSkillList(skills) { const root = $('#skill-list'); root.replaceChildren(); skills.forEach(skill => { const item = document.createElement('div'); item.className = 'skill-definition'; item.innerHTML = '<strong></strong><span></span>'; item.querySelector('strong').textContent = skill.name; const anchors = skill.score_anchors || {}; item.querySelector('span').textContent = `${skill.focus} 评分锚点：1 ${anchors['1'] || '未展示'}；3 ${anchors['3'] || '合格'}；5 ${anchors['5'] || '优秀'}`; root.append(item); }); }
 function renderValidationReport(report, root) {
@@ -2715,6 +2721,7 @@ async function applyRetention() {
   } catch (error) { toast(error.message); }
 }
 
+setupSourceControls();
 interviewForm.onsubmit = async event => {
   event.preventDefault();
   const replay = canReplayCase(interviewPayload());

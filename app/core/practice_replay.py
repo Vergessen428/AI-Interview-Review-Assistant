@@ -171,7 +171,7 @@ def published_review(record):
     case = practice_catalog().get(key) if isinstance(key, str) else None
     fields = ("company", "role", "round_name", "date", "transcript", "job_description")
     if (not case or any(case[name] != record.get(name) for name in fields)
-            or any(record.get(k) for k in ("resume_id", "resume_context", "personal_notes", "research_context", "jd_analysis"))):
+            or any(record.get(k) for k in ("resume_id", "resume_context", "personal_notes", "note_rehearsal", "research_context", "jd_analysis"))):
         raise ValueError("材料与练习原稿不一致，不能套用示例复盘。请按当前材料保存并重新复盘。")
     try:
         source = (CASE_DIR / "reviews" / (case["id"] + ".md")).read_text(encoding="utf-8")

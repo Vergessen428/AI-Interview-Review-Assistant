@@ -33,6 +33,8 @@ from core.data_lifecycle import (
 )
 from core.data_retention import apply_retention, normalise_retention_days, preview_retention
 from core.growth_practice import GrowthPracticeChanged
+from core.memory_context import explain_memory
+from core.question_evidence import split_material
 from core.action_validation import historical_action_targets, practice_material, prior_interviews
 from core.growth_memory import growth_population, report_source_version, build_candidate_memory, read_related_interviews
 from core.models import GeminiLocationError
@@ -360,13 +362,16 @@ def run_review_request(interview_id: str, payload: Dict[str, Any]) -> Dict[str, 
         research_context = redact_company_for_model(research_context, company)
     history = prior_interviews(STORE.records(), record)
     scope = "practice" if practice_material(record) else "personal"
-    memory = build_candidate_memory(history, MEMORY_OVERRIDES.for_scope(scope), scope=scope)
-    memory["action_targets"] = historical_action_targets(history)
+    overrides = MEMORY_OVERRIDES.for_scope(scope)
+    memory = build_candidate_memory(history, overrides, scope=scope)
+    retrieval = {}
+    memory["action_targets"] = historical_action_targets(history, transcript=record["transcript"], trace=retrieval,
+                                                         gap_overrides=overrides)
     if redact_company:
         memory = redact_company_for_model(memory, company)
 
     def read_related(**kwargs):
-        rows = read_related_interviews(history, **kwargs)
+        rows = read_related_interviews(history, gap_overrides=overrides, **kwargs)
         return redact_company_for_model(rows, company) if redact_company else rows
 
     review = generate_interview_review(
@@ -376,6 +381,9 @@ def run_review_request(interview_id: str, payload: Dict[str, Any]) -> Dict[str, 
         memory,
         read_related_fn=read_related,
     )
+    for ref in retrieval["selected"]:
+        ref["sent_to_model"] = True
+    review["memory_retrieval"] = retrieval
     saved = STORE.save_review(interview_id, review, expected_transcript=record["transcript"],
                               expected_jd=record.get("job_description", ""), expected_date=record.get("date") or "")
     if saved is None:
@@ -391,7 +399,9 @@ def validate_interview(payload: Dict[str, Any], require_transcript: bool = True)
     if not payload.get("application_id") and not str(payload.get("role", "")).strip():
         return "请填写投递岗位。"
     transcript = str(payload.get("transcript", "")).strip()
-    if require_transcript and not transcript:
+    spoken, notes = split_material(transcript)
+    if require_transcript and not (spoken or notes or any(
+            str(payload.get(k) or "").strip() for k in ("personal_notes", "note_rehearsal"))):
         return "请填写至少一段面试转写或面后速记。"
     return None
 
@@ -745,6 +755,13 @@ class AssistantHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "skills": public_skills()})
             return
         parts = self.path_parts(path)
+        if len(parts) == 4 and parts[:2] == ["api", "interviews"] and parts[3] == "memory-context":
+            context = explain_memory(STORE.records(), parts[2], overrides_for_scope=MEMORY_OVERRIDES.for_scope)
+            if context is None:
+                self.send_json({"ok": False, "error": "未找到这场面试。"}, 404)
+            else:
+                self.send_json({"ok": True, "context": context})
+            return
         if len(parts) == 3 and parts[:2] == ["api", "interviews"]:
             record = STORE.get(parts[2])
             if record is None:
@@ -786,6 +803,7 @@ class AssistantHandler(BaseHTTPRequestHandler):
             "/app.js": "application/javascript; charset=utf-8",
             "/interview-changes.js": "application/javascript; charset=utf-8",
             "/question-revisit.js": "application/javascript; charset=utf-8",
+            "/review-sources.js": "application/javascript; charset=utf-8",
             "/material-drafts.js": "application/javascript; charset=utf-8",
             "/case-import.js": "application/javascript; charset=utf-8",
             "/cases/catalog.json": "application/json; charset=utf-8",
@@ -1075,11 +1093,11 @@ class AssistantHandler(BaseHTTPRequestHandler):
                     sources = sources or reconcile_research_context(record.get("research_context", []))
             sources = reconcile_research_context(sources)
             try:
-                model = build_model()
+                model = build_model() if jd.strip() and resume.strip() else None
                 analysis = payload.get("jd_analysis") if isinstance(payload.get("jd_analysis"), dict) else {}
                 if iid and record:
                     analysis = analysis or record.get("jd_analysis") or {}
-                prompt_sources = sources + RESEARCH_STORE.approved_for(str(payload.get("company", "")), str(payload.get("role", "")))
+                prompt_sources = (sources + RESEARCH_STORE.approved_for(str(payload.get("company", "")), str(payload.get("role", "")))) if jd else []
                 result = generate_note_questions(model, jd, resume, prompt_sources, analysis)
                 approved_count = sum(
                     1 for item in prompt_sources
@@ -1095,6 +1113,8 @@ class AssistantHandler(BaseHTTPRequestHandler):
                         "approved_count": approved_count,
                         "mode": "jd_and_research" if prompt_sources else "jd_resume_fallback",
                         "note": (
+                            "以下是通用回忆题，由本机提供。" if not jd else
+                            "以下问题由本机根据岗位材料整理，公开线索不进入本场表现证据。" if not resume else
                             "公开线索只影响追问方向，不进入本场表现证据。"
                             if prompt_sources else "未获取到公开研究线索，本次问题仅基于 JD 与简历。"
                         ),
@@ -1193,6 +1213,10 @@ class AssistantHandler(BaseHTTPRequestHandler):
             record = STORE.get(parts[2])
             if record is None:
                 self.send_json({"ok": False, "error": "未找到这场面试。"}, 404)
+                return
+            if not record.get("transcript", "").strip() and (record.get("personal_notes") or record.get("note_rehearsal")):
+                self.send_json({"ok": False, "code": "notes_only",
+                                "error": "面后速记已单独保存。请补充现场问答后再复盘，速记和改答不参与评分。"}, 400)
                 return
             if payload.get("async") is True:
                 try:

@@ -671,3 +671,35 @@ body:not(.reading-interview) #workspace-back:not([hidden]) + #top-eyebrow { disp
 .attempt-feedback[data-status="example_retry"] { background:#fbf4e9; border-color:#bc9059; }
 .attempt-feedback ul { margin:.4rem 0 0; padding-left:1.3rem; }
 .example-counts { font-variant-numeric:tabular-nums; }
+
+/* Interview evidence and private, unscored recollections have distinct entry fields. */
+.after-notes, .memory-context {
+  margin:12px 0; border:1px solid var(--line); border-radius:10px;
+  background:var(--paper); padding:0 16px; overflow-wrap:anywhere;
+}
+.after-notes[open], .memory-context[open] {padding-bottom:14px}
+.after-notes summary, .memory-context summary {cursor:pointer; color:var(--teal-dark); padding:12px 0; font-size:14px; font-weight:700}
+.after-notes summary span, .memory-context summary small {
+  float:right; color:var(--muted); font-weight:500; font-size:12px;
+  padding:2px 0 0 8px;
+}
+.after-notes[open] summary span {color:var(--teal)}
+.after-notes .long-field {margin-top:10px}
+.after-notes textarea {min-height:74px; font-size:14px; line-height:1.65}
+.source-state {font-size:13px; color:var(--teal-dark); background:var(--teal-soft); padding:10px 14px; border-radius:8px; margin:10px 0}
+.memory-context {background:#f8faf4; border-color:#d3e0d1}
+.memory-context p, .memory-context blockquote {margin:0; line-height:1.65}
+.memory-context article {padding-top:14px; margin-top:14px; border-top:1px solid #d5dfd1; font-size:14px}
+.memory-context article strong {display:block; font-family:var(--headline); font-size:19px; margin:4px 0 9px}
+.memory-context article small {color:var(--muted); font-size:12px}
+.memory-context article a {display:inline-block; margin-top:8px; font-size:13px; text-underline-offset:3px; color:var(--teal-dark); font-weight:650}
+.memory-pair {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px}
+.memory-pair>div {border:1px solid #dce4d9; border-radius:9px; padding:12px 15px; background:var(--paper)}
+.memory-pair p {font-weight:550; margin:5px 0}
+.memory-pair blockquote {color:var(--teal-dark); border-left:3px solid #a6c0aa; padding-left:10px; white-space:pre-wrap}
+.memory-context .memory-criteria {font-size:13px; color:var(--muted); margin-top:9px}
+@media (max-width:720px) {
+  .memory-pair {grid-template-columns:minmax(0,1fr)}
+  .memory-context summary small, .after-notes summary span {display:block; float:none; padding-left:14px}
+  .memory-context,.after-notes {padding-inline:11px}
+}

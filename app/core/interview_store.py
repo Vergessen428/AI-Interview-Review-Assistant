@@ -26,7 +26,7 @@ from .probe_scope import verified_probe_scopes
 from .question_evidence import (
     candidate_quote, complete_block_questions, first_answer_source, has_explanation,
     mark_incomplete_assessment, needs_assessment_repair, question_exchanges, question_text,
-    restore_diagnostic_sources,
+    restore_diagnostic_sources, split_material,
 )
 from .question_revisit import revisit_snapshot, update_revisit
 from .practice_feedback import attempt_feedback, conversion_exercise
@@ -152,6 +152,7 @@ class InterviewStore:
     def _new_record(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         now = self._now()
         record = self._normalise(payload)
+        self._separate_notes(record)
         record["jd_profile"] = normalise_jd_profile(record.get("job_description", ""), record.get("jd_analysis"), record.get("role", ""), record.get("jd_profile"))
         record.update({"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, "review": None})
         return record
@@ -259,6 +260,7 @@ class InterviewStore:
                             raise InterviewEditConflict("这场档案的同一项已在别处更新。当前草稿已保留，请打开最新档案核对。")
                 merged = dict(record)
                 merged.update(self._normalise(payload, partial=True))
+                self._separate_notes(merged)
                 aid = payload.get("application_id")
                 if aid is not None and not isinstance(aid, str):
                     raise ValueError("请选择有效的岗位申请。")
@@ -392,6 +394,7 @@ class InterviewStore:
                     stored_review["unmatched_practice"] = archive
                 record["review"] = stored_review
                 record.pop("review_stale", None)
+                record.pop("notes_separated", None)
                 self._refresh_question_evidence(record)
                 audit_coaching(record)
                 record["updated_at"] = self._now()
@@ -663,10 +666,31 @@ class InterviewStore:
         records, registered = self._read_bundle()
         return self._prepare_records(records, registered)
 
+    @staticmethod
+    def _separate_notes(record):
+        transcript, notes = split_material(record.get("transcript"))
+        if notes is None:
+            return
+        record["transcript"] = transcript
+        existing = str(record.get("personal_notes") or "")
+        if notes and not (existing == notes or existing.endswith("\n\n" + notes)):
+            record["personal_notes"] = "\n\n".join(filter(None, (existing, notes)))
+        if isinstance(record.get("review"), dict):
+            # The model may have used the notes anywhere in this review.
+            # Preserve old answers and attempts but exclude the entire old
+            # interpretation until the on-site material is reviewed again.
+            record["review_stale"] = True
+            record["notes_separated"] = True
+
     def _read_bundle(self):
         value = read_json_value(self.path, [], (list, dict), "面试")
         try:
-            return unpack_archive(value)
+            records, registered = unpack_archive(value)
+            # Project legacy mixed records safely on read. No file write on GET.
+            for record in records:
+                if isinstance(record, dict):
+                    self._separate_notes(record)
+            return records, registered
         except ValueError as exc:
             raise StoreDataError("面试或岗位档案结构无效，请先恢复备份。") from exc
 
@@ -735,7 +759,8 @@ class InterviewStore:
             "resume_id": 80,
             "resume_name": 120,
             "transcript": 32000,
-            "personal_notes": 8000,
+            "personal_notes": 40000,  # Includes old 32k transcript + 8k note archives.
+            "note_rehearsal": 8000,
         }
         result: Dict[str, Any] = {}
         for field, limit in fields.items():
@@ -853,6 +878,7 @@ class InterviewStore:
             "has_review": bool(record.get("review")),
             "review_stale": bool(record.get("review_stale")),
             "needs_review_evidence": review_needs_evidence(record),
+            "notes_only": bool((record.get("personal_notes") or record.get("note_rehearsal")) and not record.get("transcript")),
             "preview_question": "" if record.get("review_stale") or record.get("transcript_cleared") else question,
             "action_count": len(actions),
             "open_actions": len([action for action in actions if not action.get("done")]),

@@ -119,7 +119,16 @@
               <label><span>面试轮次</span><input name="round_name" maxlength="80" placeholder="例如：业务一面" /></label>
               <label><span>日期</span><input name="date" type="date" /></label>
             </div>
-            <div class="transcript-header"><label class="long-field transcript-label"><span>面试转写或手写记录</span><textarea name="transcript" maxlength="32000" placeholder="记录面试官问题、你的回答、当时卡住的地方和面后补充复盘；也可以导入 .txt、.md、.srt。" required></textarea></label><label class="file-button import-file" for="transcript-file">导入文本<input id="transcript-file" type="file" accept=".txt,.md,.srt,text/plain,text/markdown" /></label></div>
+            <div class="transcript-header"><label class="long-field transcript-label"><span>现场问答</span><textarea name="transcript" maxlength="32000" placeholder="按顺序粘贴现场问答，保留“面试官、候选人、追问”。面后回想请单独填写在下方。" required></textarea></label><label class="file-button import-file" for="transcript-file">导入文本<input id="transcript-file" type="file" accept=".txt,.md,.srt,text/plain,text/markdown" /></label></div>
+            <details class="after-notes" id="after-notes">
+              <summary>面后回忆与改答 <span id="notes-label">没有转写也能记</span></summary>
+              <p class="subtle" id="source-hint">只在这份档案里保存，不送入复盘模型，也不计入首答、评分或成长趋势。</p>
+              <label id="historical-notes" class="long-field" hidden><span>面后速记</span><textarea name="personal_notes" maxlength="40000" rows="3" placeholder="还记得哪一道题？追问了什么？面完才想起的内容也记在这里。"></textarea></label>
+              <label class="long-field"><span>换个问法，你会怎样重答？</span><textarea name="note_rehearsal" maxlength="8000" rows="2" placeholder="写下你的新首答。保存后可以继续练。"></textarea></label>
+              <div class="note-questions-bar note-questions-primary"><div class="grow"><p class="field-label">需要提示才能想起来？</p><p class="subtle">可参考岗位、简历与公开线索生成问题，填写后归入速记。</p></div><button class="secondary-button compact-button" type="button" id="note-questions">生成速记问卷</button></div>
+              <div class="note-questions" id="note-questions-panel" hidden></div>
+            </details>
+            <p class="source-state" id="source-state" role="status" hidden></p>
             <details id="case-materials" class="case-materials">
               <summary>选用合成练习档案</summary>
               <label for="case-select">选择一场面试</label>
@@ -131,16 +140,13 @@
               </div>
               <p class="subtle" id="case-hint" aria-live="polite">档案包含岗位 JD 和逐字问答。已录入的场次可以直接打开。</p>
             </details>
-            <details class="audio-alt"><summary>面试录音转写（备选，需合规确认）</summary><div class="audio-alt-body"><p class="subtle compliance-note">录音前需取得对方同意；部分公司或地区禁止面试录音。如不确定，可使用下方速记问卷。原始音频处理后会从本机临时目录删除，支持 MP3、M4A、WAV、AAC、OGG、WebM，最大 50 MB。</p><div class="upload-actions"><label class="file-button" for="audio-file">选择录音<input id="audio-file" type="file" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/aac,audio/ogg,audio/webm,.mp3,.m4a,.wav,.aac,.ogg,.webm" hidden /></label><button type="button" class="secondary-button" id="transcribe-audio">转写录音</button></div><p class="upload-state" id="audio-state">尚未选择录音</p></div></details>
+            <details class="audio-alt"><summary>面试录音转写（备选，需合规确认）</summary><div class="audio-alt-body"><p class="subtle compliance-note">录音前需取得对方同意；部分公司或地区禁止面试录音。如不确定，可使用上方速记。原始音频处理后会从本机临时目录删除，支持 MP3、M4A、WAV、AAC、OGG、WebM，最大 50 MB。</p><div class="upload-actions"><label class="file-button" for="audio-file">选择录音<input id="audio-file" type="file" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/aac,audio/ogg,audio/webm,.mp3,.m4a,.wav,.aac,.ogg,.webm" hidden /></label><button type="button" class="secondary-button" id="transcribe-audio">转写录音</button></div><p class="upload-state" id="audio-state">尚未选择录音</p></div></details>
             <details class="material-extras">
-              <summary>岗位 JD、简历与面后补充</summary>
+              <summary>岗位 JD、简历与结果反馈</summary>
               <div class="material-extra-fields">
-                <label id="historical-notes" class="long-field" hidden><span>历史面后备注</span><textarea name="personal_notes" maxlength="8000"></textarea></label>
                 <div class="jd-heading"><label class="long-field grow"><span>岗位 JD</span><textarea name="job_description" maxlength="12000" placeholder="粘贴岗位职责、任职要求和你认为重要的考察点。"></textarea></label><button class="secondary-button compact-button" type="button" id="extract-jd">解析 JD 并搜索</button></div><div class="jd-analysis" id="jd-analysis" hidden></div><div class="jd-research-handoff" id="jd-research-handoff" hidden><div><strong>已按 JD 自动发现面经线索</strong><span></span></div><button class="secondary-button compact-button" type="button" id="open-jd-research">查看资料库</button></div>
                 <div class="inline-surface"><div class="grow"><p class="field-label">关联简历版本</p><select id="resume-select"><option value="">暂不关联简历</option></select><p class="subtle" id="resume-preview">选择一份简历；保存面试时会记录当时的内容快照。</p></div><button class="secondary-button compact-button" data-view="resume-view" type="button">管理简历</button></div><textarea name="resume_context" hidden></textarea>
                 <details id="resume-snapshot" hidden><summary>查看本轮已保存的简历原文</summary><pre class="snapshot-text"></pre></details>
-                <div class="note-questions-bar note-questions-primary"><div class="grow"><p class="field-label">面后速记问卷 · 推荐</p><p class="subtle">用 JD × 简历预判这场最可能被问的点，趁记忆新鲜记录回答，再并入本场转写。</p></div><button class="primary-button compact-button" type="button" id="note-questions">生成速记问卷</button></div>
-                <div class="note-questions" id="note-questions-panel" hidden></div>
               <div class="field-grid">
                 <label><span>当前状态</span><select name="status"><option>待复盘</option><option>已面试</option><option>待下一轮</option><option>已结束</option></select></label>
                 <label><span>面试结果（自报，可选）</span><select name="outcome"><option value="">暂未填写</option><option value="pending">等待结果</option><option value="passed">通过</option><option value="failed">未通过</option></select></label>
@@ -171,7 +177,12 @@
                 <div class="round-preview-heading"><strong>已保存的面试转写</strong><button class="text-button" type="button" id="review-download-transcript">下载 TXT</button></div>
                 <pre class="snapshot-text"></pre>
               </div>
-            </section><div class="review-empty" id="review-empty"><div class="empty-mark">+</div><p>保存面试资料后，生成一份带原文证据、PM 能力诊断和行动项的复盘。</p></div><section id="round-changes" aria-label="本场与以往的回答对照" hidden></section><div id="review-content" hidden></div></section>
+            </section>
+            <details id="memory-context" class="memory-context" hidden>
+              <summary><span id="memory-title">关联的历史训练</span><small id="memory-count"></small></summary>
+              <div id="memory-body" aria-live="polite"></div>
+            </details>
+            <div class="review-empty" id="review-empty"><div class="empty-mark">+</div><p>保存面试资料后，生成一份带原文证据、PM 能力诊断和行动项的复盘。</p></div><section id="round-changes" aria-label="本场与以往的回答对照" hidden></section><div id="review-content" hidden></div></section>
         </section>
       </section>
 
@@ -267,6 +278,7 @@
   <script src="/question-revisit.js"></script>
   <script src="/material-drafts.js"></script>
   <script src="/case-import.js"></script>
+  <script src="/review-sources.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

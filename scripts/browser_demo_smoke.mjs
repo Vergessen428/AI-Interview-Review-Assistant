@@ -92,6 +92,7 @@ async function compareAndPractice(page) {
   await page.locator('#attempt textarea').fill('保留原分组，送达另算。');
   await page.locator('#attempt [type=submit]').click();
   await visible(page, '#feedback', '补答 · 第 6 行');
+  await visible(page, '#feedback a[href="#review/transfer"]', '换个条件再答');
   await page.keyboard.press('Escape');
   await page.locator('#back').click();
   await page.locator('#try').click();
@@ -102,6 +103,42 @@ async function compareAndPractice(page) {
   assert.equal(await page.locator('#attempt :checked').count(),0);
   await page.keyboard.press('Escape');
   await fits(page);
+}
+
+async function verifyTransfer(page) {
+  await page.locator('.transfer-link').click();
+  await visible(page, '#page-title', '换个条件再答');
+  assert.equal(await page.locator('.nav [aria-current=page]').getAttribute('data-view'), 'review');
+  assert.equal(await page.locator('.transfer-results').count(), 0);
+  assert.ok(await page.locator('#transfer-slider').isHidden());
+  await page.locator('[data-denominator=visitors]').click();
+  await visible(page, '#transfer-result', '只看访客');
+  await visible(page, '#visitors-difference', '−10 个百分点');
+  await visible(page, '#assigned-difference', '+2 个百分点');
+  await visible(page, '#visitors-calculation', '15%');
+  await visible(page, '#visitors-calculation', '25%');
+  await visible(page, '#assigned-calculation', '12%');
+  await visible(page, '#assigned-calculation', '10%');
+  await fits(page);
+  await page.locator('#transfer-slider').fill('480');
+  assert.equal(await page.locator('#visitors-difference').innerText(), '0 个百分点');
+  await visible(page, '#assigned-difference', '+2 个百分点');
+  await page.locator('.story-foot .text-link').click();
+  await visible(page, '#page-title', '业务三面');
+  await visible(page, '.answer .turn.candidate', '第一次打开');
+  await page.locator('#back').click();
+  await visible(page, '#reminder-visitors', '480');
+  await page.locator('#transfer-retry').click();
+  assert.ok(await page.locator('[data-denominator=visitors]:focus').count());
+  await visible(page, '#reminder-visitors', '800');
+  await page.locator('[data-denominator=assigned]').click();
+  await visible(page, '#transfer-result', '保留最初分组');
+  await fits(page);
+  if (page.viewportSize().width === 1440) await shot(page, 'changed-condition');
+  await page.reload();
+  await page.locator('[data-denominator=assigned]').waitFor();
+  assert.equal(await page.locator('.transfer-results').count(), 0);
+  assert.equal(await page.locator('#round-list a').count(), 5);
 }
 
 async function verifyCasebook(page) {
@@ -158,11 +195,13 @@ async function verifyGrowth(page) {
   const periods = page.locator('.periods a');
   await periods.first().click();
   await visible(page, '#observations .eyeline', '反复出现 · 2 场、2 处');
+  assert.equal(await page.locator('#observations a[href="#review/transfer"]').count(), 0);
   assert.equal(await page.locator('#content [data-round=a-growth-r3]').count(),0);
   assert.doesNotMatch(await page.locator('#observations').innerText(), /每组都用七天|11\.15/);
   await shot(page, 'growth-before');
   await periods.nth(1).click();
   await visible(page, '#observations .eyeline', '此前同一问题');
+  await visible(page, '#observations a[href="#review/transfer"]', '换个条件再答');
   assert.equal(await page.locator('#observations [data-status=first_answer]').count(), 2);
   assert.equal(await page.locator('.boundary').count(),0);
   const after = await page.locator('#observations').innerText();
@@ -203,8 +242,15 @@ async function verifyAdjacentTabs(page) {
   await visible(page, '#agent-trace', '停止收录');
   await visible(page, '.flag', '待确认');
   await visible(page, '.research-screening', '未知');
+}
+
+async function verifyNotes(page) {
   await page.locator('#about').click();
   await page.locator('#modal a[href="#materials"]').click();
+  const transcript = page.locator('[name=transcript]');
+  const notes = page.locator('[name=personal_notes]');
+  const original = await transcript.inputValue();
+  const initialNotes = await notes.inputValue();
   await page.locator('#review-button').click();
   await visible(page, '#notes-result', '还需 1 场');
   await page.locator('[data-skill=execution_collaboration]').click();
@@ -212,21 +258,46 @@ async function verifyAdjacentTabs(page) {
   await page.locator('.skill-score:visible .source').first().click();
   await visible(page,'#modal .target','运营想多做活动入口');
   await page.keyboard.press('Escape');
+  const before = await page.locator('#notes-result').innerText();
+  await notes.fill('面后才想到要看访问人数。');
   await page.locator('#note-questions').click();
   assert.equal(await page.locator('#note-questions-panel .note-question').count(), 3);
   await page.locator('[data-note="1"]').fill('示例联系 test@example.org');
   await visible(page, '#sensitive-warning', '邮箱');
   await page.locator('#collect').click();
+  const combined = await notes.inputValue();
+  assert.match(combined, /^面后才想到要看访问人数。\n\n哪项取舍.*\n示例联系 test@example.org$/);
+  assert.equal(await page.locator('[data-note="1"]').inputValue(), '');
+  assert.equal(await transcript.inputValue(), original);
+  await visible(page, '#sensitive-warning', '邮箱');
+  assert.ok(await page.locator('#review-button').isEnabled());
+  assert.ok(await page.locator('#notes-result').isVisible());
+  assert.equal(await page.locator('#notes-result').innerText(), before);
+  await page.locator('.skill-score:visible .source').first().click();
+  assert.ok(!(await page.locator('#modal').innerText()).includes('test@example.org'));
+  await page.keyboard.press('Escape');
+  await page.locator('[data-view=research]').click();
+  await page.locator('#back').click();
+  assert.equal(await notes.inputValue(), combined);
+  await transcript.fill('');
+  await visible(page, '#review-button', '速记不评分');
   assert.ok(await page.locator('#review-button').isDisabled());
-  assert.ok(await page.locator('#notes-result').isHidden());
+  await transcript.fill(original + '\n【面后速记】\n要补问口径');
+  assert.equal(await transcript.inputValue(), original);
+  assert.equal(await notes.inputValue(), combined + '\n\n要补问口径');
   page.once('dialog', dialog => dialog.accept());
   await page.locator('#reset-note').click();
+  assert.equal(await notes.inputValue(), initialNotes);
+  assert.ok(await page.locator('#sensitive-warning').isHidden());
   assert.ok(await page.locator('#review-button').isEnabled());
+  await page.locator('#review-button').click();
   await page.locator('#transcript-file').setInputFiles({
-    name:'transcript.txt', mimeType:'text/plain', buffer:Buffer.from('我的合成练习内容')
+    name:'transcript.txt', mimeType:'text/plain', buffer:Buffer.from('我的合成练习内容\n【面后速记】\n下一次练习')
   });
   await page.waitForFunction(() => document.querySelector('textarea[name=transcript]').value === '我的合成练习内容');
+  assert.ok((await notes.inputValue()).endsWith('下一次练习'));
   assert.ok(await page.locator('#review-button').isDisabled());
+  assert.ok(await page.locator('#notes-result').isHidden());
   await fits(page);
 }
 
@@ -234,14 +305,18 @@ try {
   const desktop = await visit(base,1440,950);
   await shot(desktop,'static-demo-desktop',true);
   await compareAndPractice(desktop);
+  await verifyTransfer(desktop);
   await verifyCasebook(desktop);
   await verifyGrowth(desktop);
   await verifyAdjacentTabs(desktop);
+  await verifyNotes(desktop);
   await desktop.close();
 
   const file = await visit(pathToFileURL(standalone).href,1280,720);
   assert.ok(await file.locator('#lesson .primary').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
   await compareAndPractice(file);
+  await verifyTransfer(file);
+  await verifyNotes(file);
   await file.close();
 
   const mobile = await visit(base,390,844);
@@ -255,6 +330,7 @@ try {
   await mobile.locator('#reset-attempt').click();
   await choicesInView(mobile);
   await mobile.keyboard.press('Escape');
+  await verifyTransfer(mobile);
   for (const width of [390,320,768,1024]) {
     await mobile.setViewportSize({width,height:844});
     await mobile.locator('.brand').click();
@@ -268,6 +344,7 @@ try {
       await mobile.locator('[data-view=' + tab + ']').click();
       await fits(mobile);
     }
+    if (width === 320) await verifyNotes(mobile);
   }
   await mobile.close();
   assert.deepEqual(badRequests, []);

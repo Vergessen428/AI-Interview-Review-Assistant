@@ -2,11 +2,13 @@
 
 from datetime import date
 
+from .action_evidence import validate_action_evidence
 from .coaching_evidence import practice_view
 from .demo_interview import distinct_interviews, is_builtin_demo
 from .probe_scope import scope_for_answer
 from .question_evidence import candidate_quote, question_exchanges, question_text
 from .review_identity import has_current_review, stable_id
+from .target_retrieval import select_targets
 
 
 def interview_day(record):
@@ -55,23 +57,41 @@ def action_target(record, action, questions):
     return {**target, "target_key": stable_id("target", target)}
 
 
-def historical_action_targets(records, limit=8):
-    targets = []
+def ignored_action(action, gap_overrides):
+    """Only explicit links can suppress a goal. Never infer them from free text."""
+    if not gap_overrides:
+        return False
+    # A locally corrected exercise may no longer address the original gap.
+    tags = practice_view(action).get("source_gap_ids")
+    return isinstance(tags, list) and bool(tags) and all(
+        isinstance(tag, str) and tag and tag != "other"
+        and isinstance(gap_overrides.get(tag), dict) and gap_overrides[tag].get("ignored") is True
+        for tag in tags
+    )
+
+
+def historical_action_targets(records, limit=8, *, transcript=None, trace=None, gap_overrides=None):
+    """Build the eligible pool before applying the current interview's prompt budget."""
+    candidates = []
     for row in sorted(distinct_interviews(records), key=lambda r: str(r.get("date") or ""), reverse=True):
-        if not has_current_review(row):
+        if not has_current_review(row) or not row.get("id"):
             continue
         questions = question_index(row.get("transcript"), row["review"])
-        actions = [a for a in row["review"].get("action_plan") or [] if isinstance(a, dict)]
+        actions = [a for a in row["review"].get("action_plan") or []
+                   if isinstance(a, dict) and not ignored_action(a, gap_overrides)]
         for action in sorted(actions, key=lambda a: bool(a.get("is_primary")), reverse=True):
             target = action_target(row, action, questions)
             if target:
-                targets.append(target)
-                if len(targets) >= limit:
-                    return targets
-    return targets
+                candidates.append((target, row.get("date")))
+    if transcript is None:  # Preserve the chronological listing for callers without a query.
+        return [target for target, _ in candidates[:max(0, limit)]]
+    selected, metadata = select_targets(candidates, transcript, limit)
+    if trace is not None:
+        trace.update(metadata)
+    return selected
 
 
-def checked_observation(row, questions):
+def checked_observation(row, questions, target=None):
     if not isinstance(row, dict) or row.get("result") not in ("demonstrated", "partial"):
         return None
     opening = question_text(row.get("question"))
@@ -84,23 +104,25 @@ def checked_observation(row, questions):
         return None
     if scope_for_answer(question.get("follow_up_scope"), turns, source["line"]) == "new_condition":
         return None
-    return {
+    observation = {
         "target_key": row["target_key"], "question": question["question"],
         "question_id": question.get("question_id", ""), "evidence": source["quote"],
         "source": source, "result": row["result"], "reason": reason[:500],
     }
+    # On archive replay the prior target is resolved later, by target_key.
+    return validate_action_evidence(target, observation, turns) if target else observation
 
 
 def normalise_action_checks(rows, targets, transcript, review):
     if not isinstance(rows, list) or not targets:
         return []
-    keys = {target["target_key"] for target in targets}
+    by_key = {target["target_key"]: target for target in targets}
     questions = question_index(transcript, review)
     checks = {}
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("target_key"), str) or row["target_key"] not in keys:
+        if not isinstance(row, dict) or not isinstance(row.get("target_key"), str) or row["target_key"] not in by_key:
             continue
-        observation = checked_observation(row, questions)
+        observation = checked_observation(row, questions, by_key[row["target_key"]])
         if observation:
             key = row["target_key"]
             checks[key] = None if key in checks else observation

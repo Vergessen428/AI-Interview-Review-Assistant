@@ -12,7 +12,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
-from .action_validation import action_target, checked_observation, interview_day, practice_material, question_index
+from .action_validation import (action_target, checked_observation, ignored_action, interview_day,
+                                practice_material, question_index, validate_action_evidence)
 from .coaching_evidence import practice_view
 from .conversion_formula import USER_OVER_VIEWS, conversion_event, formula_observation
 from .round_changes import interview_changes
@@ -24,7 +25,7 @@ from .pm_skills import PM_SKILLS, PM_SKILL_DIMENSIONS, gap_tag_ids
 from .score_evidence import compare_dimensions, dimension_observations
 
 
-_ALGORITHM_VERSION = "growth-memory-1.8.0"
+_ALGORITHM_VERSION = "growth-memory-1.9.0"
 
 # Minimum difference on the shared rubric dimensions of the last two observations.
 _TREND_DELTA = 0.5
@@ -39,12 +40,26 @@ _OUTCOME_STABLE_MIN = 6
 _OUTCOME_GROUP_MIN = 2
 
 
-def _validation_sources(record):
+def _gap_key(gap):
+    """Use the same identity for label controls, related history and report inputs."""
+    tag = str(gap.get("canonical_gap_id", "")).strip()
+    if tag != "other" and tag in gap_tag_ids():
+        return tag
+    title = str(gap.get("title", "")).strip()
+    return "title::" + title if title else ""
+
+
+def ignored_gap(gap, gap_overrides):
+    override = (gap_overrides or {}).get(_gap_key(gap))
+    return isinstance(override, dict) and override.get("ignored") is True
+
+
+def _validation_sources(record, gap_overrides=None):
     review = record["review"]
     turns = transcript_turns(record.get("transcript"))
     gaps = {}
     for gap in review.get("gaps") or []:
-        if isinstance(gap, dict):
+        if isinstance(gap, dict) and not ignored_gap(gap, gap_overrides):
             ref = _gap_source(record, gap, turns)
             tag = gap.get("canonical_gap_id") or gap.get("gap_id")
             if tag and ref["evidence"]:
@@ -81,6 +96,9 @@ def _validation_for_action(source, action, later, indices):
     for candidate in later:  # newest first; keep looking past unrelated topics and tag-only hints
         questions, gaps, checks = indices[id(candidate)]
         match = checks.get(target["target_key"]) if target else None
+        if match:
+            turns = questions[question_text(match["question"])][1]
+            match = validate_action_evidence(target, match, turns)
         if match:
             ref = match["source"]
             in_opening = ref["stage"] == "first_answer"
@@ -144,7 +162,8 @@ def compute_validations(records: List[Dict[str, Any]], indices=None) -> Dict[Any
     return result
 
 
-def read_related_interviews(records: List[Dict[str, Any]], skill_id: str = "", gap_id: str = "", limit: int = 3) -> List[Dict[str, Any]]:
+def read_related_interviews(records: List[Dict[str, Any]], skill_id: str = "", gap_id: str = "", limit: int = 3,
+                            *, gap_overrides=None) -> List[Dict[str, Any]]:
     """Return one verified quotation per distinct interview on the requested subject."""
     limit = max(1, min(3, int(limit or 3)))
     rows = []
@@ -155,7 +174,7 @@ def read_related_interviews(records: List[Dict[str, Any]], skill_id: str = "", g
         turns = transcript_turns(interview.get("transcript"))
         items = []
         for gap in review.get("gaps") or []:
-            if not isinstance(gap, dict):
+            if not isinstance(gap, dict) or ignored_gap(gap, gap_overrides):
                 continue
             tag = gap.get("canonical_gap_id") or gap.get("gap_id") or ""
             if gap_id and tag == gap_id and (not skill_id or tag.split("__")[0] == skill_id):
@@ -447,7 +466,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
     # date is treated as earliest, so undated records never masquerade as recent.
     reviewed_sorted = sorted(reviewed, key=lambda item: str(item.get("date", "") or ""))
 
-    indices = {id(record): _validation_sources(record) for record in reviewed}
+    indices = {id(record): _validation_sources(record, gap_overrides) for record in reviewed}
     validations = compute_validations(reviewed, indices)
     interview_labels = {
         str(record.get("id") or ""): " · ".join(filter(None, (record.get("date"), record.get("company"), record.get("round_name"))))
@@ -485,16 +504,10 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
             if not isinstance(gap, dict):
                 continue
             title = str(gap.get("title", "")).strip()
-            raw_canonical = str(gap.get("canonical_gap_id", "")).strip()
-            canonical = raw_canonical if raw_canonical in gap_tag_ids() else ""
-            # Count by the controlled tag when present; fall back to the title for
-            # old data (no tag) or the heterogeneous "other" bucket.
-            if canonical and canonical != "other":
-                key, out_canonical = canonical, canonical
-            elif title:
-                key, out_canonical = "title::" + title, "other"
-            else:
+            key = _gap_key(gap)
+            if not key:
                 continue
+            out_canonical = "other" if key.startswith("title::") else key
             override = gap_overrides.get(key) if isinstance(gap_overrides.get(key), dict) else {}
             if override.get("ignored") is True:
                 continue
@@ -542,7 +555,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
                     "evidence": str(skill.get("evidence", ""))[:500],
                 })
         for action in review.get("action_plan") or []:
-            if not isinstance(action, dict):
+            if not isinstance(action, dict) or ignored_action(action, gap_overrides):
                 continue
             key = (str(interview.get("id") or ""), str(action.get("id") or ""))
             validation = validations[key]
@@ -647,7 +660,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
         "timeline": sorted(timeline, key=lambda item: item.get("date", "")),
         "scoring_providers": sorted({identity[0] for identity in scoring_identities}),
         "scoring_models": sorted({identity[1] for identity in scoring_identities}),
-        "gap_overrides": [value for value in gap_overrides.values() if isinstance(value, dict)],
+        "gap_overrides": [{**value, "gap_key": key} for key, value in gap_overrides.items() if isinstance(value, dict)],
         "mixed_scoring": comparability in {"mixed_model", "legacy_unknown"},
         "comparability": comparability,
     }

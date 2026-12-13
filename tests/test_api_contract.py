@@ -836,6 +836,28 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(self.overrides.list()["gap"]["title"], "旧标签")
         self.assertFalse(self.overrides.list()["gap"]["ignored"])
 
+    def test_undo_is_ordered_per_label_and_cannot_be_replayed(self):
+        def undo(event):
+            return self.request("POST", "/api/memory/overrides/audit/%s/revert" % event["id"], {"confirm": True})[0]
+
+        self.overrides.upsert("gap", "第一版")
+        self.overrides.upsert("gap", "第二版", True)
+        self.overrides.upsert("practice/gap", "练习")
+        latest, first = self.overrides.events_for_scope("personal")
+        self.assertFalse(first["can_revert"])
+        self.assertTrue(latest["can_revert"])
+        self.assertEqual(undo(first), 400)
+        self.assertTrue(self.overrides.list()["gap"]["ignored"])
+        self.assertEqual(undo(latest), 200)
+        self.assertEqual(undo(latest), 400)
+        self.assertTrue(self.overrides.events_for_scope("personal")[-1]["can_revert"])
+        self.overrides.delete("gap")
+        deletion = self.overrides.events()[0]
+        self.assertEqual(undo(first), 400)
+        self.assertEqual(undo(deletion), 200)
+        self.assertEqual(undo(first), 200)
+        self.assertEqual(list(self.overrides.list()), ["practice/gap"])
+
     def test_public_health_and_backup_contracts_do_not_leak_local_paths(self):
         backup = create_backup(self.tmp.name, {
             "interviews": [],

@@ -8,19 +8,19 @@ from datetime import datetime, timezone
 from http.client import HTTPException
 from typing import Any, Dict, List
 
-from .action_validation import normalise_action_checks
+from .action_validation import ignored_action, normalise_action_checks
 from .coaching_evidence import audit_coaching, practice_view
 from .demo_interview import distinct_interviews, sample_interview
 from .demo_scoring import sample_jd_coverage, sample_skill_diagnosis
 from .score_evidence import limit_sparse_score
 from .growth_comparison import answer_comparisons, recurring_pattern, report_exchanges
-from .growth_memory import growth_population, training_priority
+from .growth_memory import growth_population, ignored_gap, training_priority
 from .probe_scope import disputed_timing, verified_probe_scopes
 from .models import GeminiLocationError
 from .practice_cases import practice_question_outline
 from .question_evidence import (MISSING_EVIDENCE, candidate_quote, complete_block_questions, evidence_verifier,
                                 first_answer_source, has_explanation, labelled_question_outline, mark_incomplete_assessment,
-                                needs_assessment_repair, performance_quote_locator, question_exchanges)
+                                needs_assessment_repair, performance_quote_locator, question_exchanges, split_material)
 from .review_identity import advice_signature, has_current_review, identify_review
 from .pm_skills import (
     DIAGNOSTIC_STATUSES,
@@ -53,6 +53,11 @@ def generate_interview_review(
     read_related_fn: Any = None,
 ) -> Dict[str, Any]:
     research_sources = research_sources or []
+    spoken, notes = split_material(interview.get("transcript"))
+    if notes is not None:
+        if not spoken:
+            raise ValueError("请补充现场问答，面后速记不参与评分。")
+        interview = {**interview, "transcript": spoken}
     candidate_memory = dict(candidate_memory or {})
     if callable(read_related_fn):
         related = []
@@ -403,6 +408,8 @@ class GrowthModelError(RuntimeError):
 def generate_growth_report(model: Any, interviews: List[Dict[str, Any]], memory: Dict[str, Any]) -> Dict[str, Any]:
     reviewed = []
     sources = {}
+    overrides = {item["gap_key"]: item for item in memory.get("gap_overrides") or []
+                 if isinstance(item, dict) and isinstance(item.get("gap_key"), str)}
     scope, interviews, _ = growth_population(interviews, memory.get("scope"))
     reviewed_interviews = sorted(
         (record for record in distinct_interviews(interviews) if has_current_review(record)),
@@ -412,7 +419,8 @@ def generate_growth_report(model: Any, interviews: List[Dict[str, Any]], memory:
         review = interview["review"]
         exchanges = report_exchanges(interview) if interview.get("id") else []
         sources.update((exchange["source_id"], exchange) for exchange in exchanges)
-        suggestions = [practice_view(action) for action in review.get("action_plan", [])[:5] if isinstance(action, dict)]
+        suggestions = [practice_view(action) for action in review.get("action_plan") or []
+                       if isinstance(action, dict) and not ignored_action(action, overrides)][:5]
         reviewed.append({
             "interview_id": interview.get("id", ""),
             "question_exchanges": exchanges,
@@ -427,7 +435,8 @@ def generate_growth_report(model: Any, interviews: List[Dict[str, Any]], memory:
             # Cross-interview links are revalidated in computed memory. A stored
             # link in a current review may still refer to a superseded transcript.
             "gaps": [{key: value for key, value in gap.items() if key != "same_issue_as"}
-                     for gap in review.get("gaps", [])[:4] if isinstance(gap, dict)],
+                     for gap in review.get("gaps") or []
+                     if isinstance(gap, dict) and not ignored_gap(gap, overrides)][:4],
             "skill_diagnosis": review.get("skill_diagnosis", [])[:6],
             "action_plan": [
                 {key: suggestion.get(key) for key in ("action", "reason", "evidence", "coaching_check")}

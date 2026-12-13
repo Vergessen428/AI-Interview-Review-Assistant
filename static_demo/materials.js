@@ -110,38 +110,41 @@ const SENSITIVE_PATTERNS = [
 ];
 const sample = window.AUTUMN_SAMPLE_REVIEW;
 const noteDraft = {transcript:sample.interview.transcript, job_description:sample.interview.job_description,
-  outcome:'', questions:false, answers:[]};
+  personal_notes:sample.interview.personal_notes || '', outcome:'', questions:false, answers:[]};
 
 function renderMaterials() {
   const review = sample.interview.review;
   content.innerHTML = `
     <section class="report-lead">
       <div class="eyeline">单场手记 · 独立示例</div>
-      <h2>没有逐字稿，也可以先记下这场面试</h2>
-      <p>这里演示如何整理手记。输入只保留到本次刷新，与五场演示档案分开。请使用合成内容。</p>
+      <h2>把现场问答和面后回忆分开记</h2>
+      <p>这里可以查看原问答的示例评分。修改后不会重新评分，输入只保留到本次刷新，与五场演示档案分开。请使用合成内容。</p>
     </section>
     <section class="paper notes">
       <label class="write">岗位 JD<textarea name="job_description" maxlength="12000" rows="3"></textarea></label>
+      <label class="write">现场问答 · 示例为手写记录<textarea name="transcript" maxlength="32000" rows="7"></textarea></label>
+      <div class="file-pick"><label for="transcript-file">导入现场问答</label>
+      <input type="file" id="transcript-file" accept=".txt,.md,.srt">
+      <button type="button" class="text-link" id="reset-note">还原示例</button></div>
+      <label class="write">面后速记 · 不评分<textarea name="personal_notes" maxlength="40000" rows="3" placeholder="面试后想起的追问、想补充的细节，都可以记在这里。"></textarea></label>
+      <p class="meta">面后回忆和问卷回答单独保留，不计入首答、评分或成长趋势。</p>
       <button id="note-questions" type="button" class="outline">展开速记问卷示例</button>
       <section id="note-questions-panel" hidden>
         <p class="note-research-meta">下面是三道预置问题，公开线索只用于出题。把你确实记得的内容填在对应位置。</p>
         ${noteQuestions.map((q,i) => `<label class="write note-question">${e(q.label)} · ${e(q.question)}
           <textarea rows="2" data-note="${i}" maxlength="2000"></textarea></label>`).join('')}
-        <button id="collect" class="outline" type="button">把回答并入手记</button>
+        <button id="collect" class="outline" type="button">整理到面后速记</button>
       </section>
-      <label class="write">面试转写或手写记录<textarea name="transcript" maxlength="32000" rows="7"></textarea></label>
-      <div class="line-head wrap"><label class="file-pick">从本机导入文本<input type="file" id="transcript-file" accept=".txt,.md,.srt"></label>
-      <button type="button" class="text-link" id="reset-note">还原示例</button></div>
       <p id="sensitive-warning" role="status" aria-live="polite" hidden></p>
       <label class="write">面试结果（自报，可选）
         <select name="outcome"><option value="">暂未填写</option><option value="pending">等待结果</option>
         <option value="passed">通过</option><option value="failed">未通过</option></select></label>
       <p id="outcome-feedback" class="meta">自报只用于训练反馈，不影响评分。</p>
-      <div class="foot-row"><button class="primary" type="button" id="review-button">查看原手记的示例复盘 ${arrow}</button></div>
+      <div class="foot-row"><button class="primary" type="button" id="review-button">查看原问答的示例复盘</button></div>
     </section>
     <section id="notes-result" hidden>
       <div class="paper">
-        <h3>原手记的示例复盘 · ${review.score_summary.coach_score}/100</h3>
+        <h3>原现场问答的示例评分 · ${review.score_summary.coach_score}/100</h3>
         <p>${e(review.summary)}</p>
         <p class="meta">目前只有一场手记，还需 1 场有原文依据的复盘才能比较变化。自报结果不作为招聘预测。</p>
       </div>
@@ -152,6 +155,8 @@ function renderMaterials() {
       </div>
     </section>`;
   const text = $('[name="transcript"]');
+  const personal = $('[name="personal_notes"]');
+  const originalNotes = sample.interview.personal_notes || '';
   const jd = $('[name="job_description"]');
   const outcome = $('[name="outcome"]');
   const panel = $('#note-questions-panel');
@@ -159,36 +164,57 @@ function renderMaterials() {
   const button = $('#review-button');
   const notes = $$('[data-note]');
   text.value = noteDraft.transcript;
+  personal.value = noteDraft.personal_notes;
   jd.value = noteDraft.job_description;
   outcome.value = noteDraft.outcome;
   notes.forEach((el,i) => el.value = noteDraft.answers[i] || '');
   function updateSensitiveWarning() {
     const warning = $('#sensitive-warning');
-    const material = [jd, text, ...notes].map(el => el.value).join('\n');
+    const material = [jd, text, personal, ...notes].map(el => el.value).join('\n');
     const found = SENSITIVE_PATTERNS.filter(([, re]) => re.test(material)).map(([label]) => label);
     warning.textContent = found.length ? '可能包含敏感信息（' + found.join('、') + '）。此提示不代表完整脱敏。' : '';
     warning.hidden = !found.length;
   }
   function update() {
-    Object.assign(noteDraft, {transcript:text.value, job_description:jd.value, outcome:outcome.value,
+    Object.assign(noteDraft, {transcript:text.value, personal_notes:personal.value, job_description:jd.value, outcome:outcome.value,
       answers:notes.map(el => el.value)});
     panel.hidden = !noteDraft.questions;
     $('#note-questions').textContent = (panel.hidden ? '展开' : '收起') + '速记问卷示例';
     button.disabled = text.value !== sample.interview.transcript || jd.value !== sample.interview.job_description;
-    button.textContent = button.disabled ? '手记已变更，请到工作台复盘' : '查看原手记的示例复盘';
+    button.textContent = !text.value.trim() ? '缺少现场问答，速记不评分' :
+      button.disabled ? '问答或 JD 已变更，请到工作台复盘' : '查看原问答的示例复盘';
     if (button.disabled) result.hidden = true;
     updateSensitiveWarning();
   }
+  function appendNotes(value) {
+    const next = [personal.value, value.trim()].filter(Boolean).join('\n\n');
+    if (next.length > personal.maxLength) {
+      toast('面后速记超过 40000 字，请缩短后再整理。原文已保留。');
+      return false;
+    }
+    personal.value = next;
+    return true;
+  }
+  // Legacy exports can contain both sources. Match the workbench's section marker.
+  function separateNotes() {
+    const marker = /^[ \t\uFEFF]*【面后速记】[ \t\r]*$/m.exec(text.value);
+    if (!marker || !appendNotes(text.value.slice(marker.index + marker[0].length))) return;
+    text.value = text.value.slice(0, marker.index).trimEnd();
+    toast('已把标记后的内容移到面后速记，不参与评分。');
+  }
+  text.oninput = separateNotes;
   $('.notes').oninput = update;
   $('#note-questions').onclick = () => { noteDraft.questions = !noteDraft.questions; update(); };
   $('#collect').onclick = () => {
-    const added = notes.map(el => el.value.trim()).filter(Boolean);
+    const added = notes.map((el, i) => el.value.trim() && noteQuestions[i].question + '\n' + el.value.trim()).filter(Boolean);
     if (!added.length) return toast('请先填入你记得的内容。');
-    const next = [text.value, ...added].filter(Boolean).join('\n');
-    if (next.length > text.maxLength) return toast('手记超过 32000 字，请精简后再合并。');
-    text.value = next;
+    if (!appendNotes(added.join('\n\n'))) return;
     notes.forEach(el => el.value = '');
+    noteDraft.questions = false;
     update();
+    personal.focus();
+    personal.setSelectionRange(personal.value.length, personal.value.length);
+    toast('已整理到面后速记，现场问答保持原样。');
   };
   $('#transcript-file').onchange = async event => {
     const file = event.target.files[0];
@@ -200,16 +226,20 @@ function renderMaterials() {
       if (!text.isConnected || current !== text.value) return;
       if (incoming.length > text.maxLength || !incoming.trim()) throw Error();
       if (current.trim() && current !== sample.interview.transcript &&
-          !confirm('用这个文件替换当前页面的手记？')) return;
+          !confirm('用这个文件替换当前页面的现场问答？')) return;
       text.value = incoming;
+      separateNotes();
       update();
     } catch { toast('请使用不超过 32000 字的 TXT、MD 或 SRT 文本。'); }
     finally { event.target.value = ''; }
   };
   $('#reset-note').onclick = () => {
-    if ((button.disabled || notes.some(el => el.value)) && !confirm('将清空当前输入并恢复合成示例，继续吗？')) return;
+    if ((button.disabled || personal.value !== originalNotes || outcome.value || notes.some(el => el.value)) &&
+        !confirm('将清空当前输入并恢复合成示例，继续吗？')) return;
     jd.value = sample.interview.job_description;
     text.value = sample.interview.transcript;
+    personal.value = originalNotes;
+    noteDraft.questions = false;
     outcome.value = '';
     notes.forEach(el => el.value = '');
     update();

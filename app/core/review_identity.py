@@ -3,7 +3,7 @@ import hashlib
 import json
 from collections import Counter
 
-from .question_evidence import MISSING_EVIDENCE, evidence_verifier, question_exchanges, question_text, transcript_turns
+from .question_evidence import MISSING_EVIDENCE, evidence_verifier, question_exchanges, question_text, split_material, transcript_turns
 
 
 def review_needs_evidence(record):
@@ -41,7 +41,8 @@ def review_needs_evidence(record):
 
 def has_current_review(record):
     return (isinstance(record, dict) and isinstance(record.get("review"), dict)
-            and not record.get("review_stale") and not review_needs_evidence(record))
+            and not record.get("review_stale") and split_material(record.get("transcript"))[1] is None
+            and not review_needs_evidence(record))
 
 
 def stable_id(prefix, *values):

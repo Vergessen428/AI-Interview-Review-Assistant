@@ -149,6 +149,21 @@ async function checkPracticeImport(browser, base) {
       await page.locator('#review-panel').waitFor();
       assert.equal(await page.locator('#review-state').innerText(), '历史示例复盘');
       assert.equal(await page.locator('#review-content .question-item').count(), 5);
+      if (n === 3) {
+        await page.locator('#memory-context > summary').click();
+        const items = page.locator('#memory-body article');
+        await items.first().waitFor();
+        assert.equal(await items.count(), 2);
+        assert.match(await page.locator('#memory-body').innerText(), /未调用模型/);
+        assert.match(await items.first().innerText(), /我用报名人数除以页面访问次数/);
+        assert.match(await items.first().innerText(), /一个人看十次页面也只进一次分母/);
+        assert.equal(await items.first().locator('a').getAttribute('href'), '#interview/' + ids[0]);
+        await page.locator('#memory-context > summary').click();
+        const transfer = page.locator('#round-changes .transfer-prompt a');
+        await transfer.waitFor();
+        assert.equal(await transfer.getAttribute('href'), '/demo/#review/transfer');
+        assert.equal(modelRequests, 0);
+      }
       if (n === 2) {
         await snap('two');
         await page.locator('[data-view="growth-view"]').click();
@@ -344,6 +359,35 @@ async function checkMaterialEditor() {
     assert.equal(new URL(intake.url()).hash, '#research', 'First save replaces the transient intake route');
     await intake.close();
     await checkPracticeImport(browser, base);
+    const memo = await browser.newPage();
+    await memo.goto(base + '/#new');
+    await memo.locator('#interview-form [name="company"]').fill('面后回忆示例公司');
+    await memo.locator('#interview-form [name="role"]').fill('练习专员');
+    await memo.locator('#after-notes > summary').click();
+    await memo.locator('#note-questions').click();
+    await memo.locator('#note-questions-panel textarea').first().fill('我事后才想起随机分组。');
+    const rewrite = memo.locator('[name="note_rehearsal"]');
+    await rewrite.fill('下一次先说明分组方法。');
+    assert.equal(await memo.locator('#review-button').isVisible(), false);
+    await memo.reload();
+    await memo.locator('#note-questions-panel textarea').first().waitFor();
+    assert.equal(await rewrite.inputValue(), '下一次先说明分组方法。');
+    const created = memo.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/api/interviews'));
+    await memo.locator('#save-button').click();
+    const saved = (await (await created).json()).interview;
+    assert.equal(saved.transcript, '');
+    assert.equal(saved.review, null);
+    assert.match(saved.personal_notes, /我事后才想起随机分组/);
+    await memo.waitForURL('**/#interview/' + saved.id);
+    await memo.reload();
+    await rewrite.waitFor();
+    assert.equal(await rewrite.inputValue(), saved.note_rehearsal);
+    assert.equal(await memo.locator('#review-button').isVisible(), false);
+    await memo.locator('[name="transcript"]').fill('面试官：如何验证？\n候选人：比较上线前后。\n【面后速记】\n改用对照组。');
+    assert.equal(await memo.locator('[name="transcript"]').inputValue(), '面试官：如何验证？\n候选人：比较上线前后。');
+    assert.match(await memo.locator('[name="personal_notes"]').inputValue(), /改用对照组/);
+    assert.equal(await memo.locator('#review-button').isVisible(), true);
+    await memo.close();
     console.log('Desktop and narrow-screen navigation, material saves, demo reuse, and draft recovery passed.');
   } finally {
     await browser.close();

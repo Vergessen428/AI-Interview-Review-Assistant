@@ -89,6 +89,7 @@ function restoreMaterialDraft(key) {
   renderJdResearch({candidates: app.researchCandidates});
   renderApplicationPicker();
   app.noteQuestions = draft.questions || [];
+  if (draft.edits?.personal_notes || draft.edits?.note_rehearsal || app.noteQuestions.length) $('#after-notes').open = true;
   renderNoteQuestions(app.noteQuestions, draft.researchMeta);
   $$('#note-questions-panel textarea').forEach((answer, i) => { answer.value = draft.answers[i] || ''; });
   app.selectedAudio = audioDrafts.get(key) || null;

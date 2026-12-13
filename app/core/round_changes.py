@@ -1,7 +1,7 @@
 """Reconstruct what a reviewed round verifies about previously observed answers."""
 from collections import defaultdict
 
-from .action_validation import action_target, interview_day, practice_material
+from .action_validation import action_target, ignored_action, interview_day, practice_material, validate_action_evidence
 from .conversion_formula import conversion_event, formula_observation
 from .growth_comparison import actionable_step, is_only_measurement_limit
 from .probe_scope import scope_for_answer
@@ -142,10 +142,13 @@ def _action_tracks(records, indices, tracks, overrides):
         questions, _, checks = indices[id(row)]
         cohort = practice_material(row)
         for key, checked in checks.items():
-            track = targets.get((cohort, key))
+            track, target = targets.get((cohort, key), (None, None))
             if not track or not checked or track["origin_date"] >= row["date"]:
                 continue
             question, turns = questions[question_text(checked["question"])]
+            checked = validate_action_evidence(target, checked, turns)
+            if not checked:
+                continue
             ref = checked["source"]
             source = _source(row, question, turns, ref["line"], ref["quote"])
             if source:
@@ -153,14 +156,12 @@ def _action_tracks(records, indices, tracks, overrides):
                           "first_answer" if ref["stage"] == "first_answer" else "prompted")
                 _observe(track, source, status, checked["reason"], row["date"])
         for action in row["review"].get("action_plan") or []:
-            if not isinstance(action, dict):
+            if not isinstance(action, dict) or ignored_action(action, overrides):
                 continue
             target = action_target(row, action, questions)
             if not target:
                 continue
             tags = [t for t in action.get("source_gap_ids") or [] if isinstance(t, str) and t != "other"]
-            if any(isinstance(overrides.get(t), dict) and overrides[t].get("ignored") for t in tags):
-                continue
             question, turns = questions[question_text(target["question"])]
             ref = target["source"]
             source = _source(row, question, turns, ref["line"], ref["quote"])
@@ -168,7 +169,7 @@ def _action_tracks(records, indices, tracks, overrides):
                 key = target["target_key"]
                 track = _track(tracks, key, target["action"], tags[0] if len(tags) == 1 else "", cohort)
                 track.update(origin_date=row["date"], action_target_keys=[key])
-                targets[(cohort, key)] = track
+                targets[(cohort, key)] = (track, target)
                 _observe(track, source, "baseline", "", row["date"])
 
 

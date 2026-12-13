@@ -159,6 +159,12 @@ body:has(#review-view.active[data-home="true"]) { --page-width:1310px; }
 .change-more .change-item + .change-item { border-top:1px solid #dce0d4; padding-top:12px; margin-top:12px; }
 .change-more .change-heading { margin-top:8px; }
 .change-practice { margin-top:6px; }
+.transfer-prompt {
+  display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 16px;
+  margin-top:12px; padding:11px 14px; border-radius:9px;
+  background:#f7efdc; color:#564126; font-size:14px; line-height:1.65;
+}
+.transfer-prompt a { color:#88411f; font-weight:700; text-underline-offset:3px; }
 .question-scope { margin:5px 0; }
 .question-scope strong { display:block; margin-top:5px; font-size:14px; }
 .question-scope p { margin:4px 0; font-size:14px; overflow-wrap:anywhere; }

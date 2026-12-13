@@ -220,7 +220,8 @@ class StaticDemoSmokeTests(unittest.TestCase):
             if folder == "app":
                 self.assertRegex(html, r'<label\b[^>]*id="historical-notes"[^>]*hidden[^>]*>.*?name="personal_notes"')
             else:
-                self.assertNotIn('name="personal_notes"', html)
+                self.assertEqual(html.count('<textarea name="personal_notes"'), 1)
+                self.assertIn("面后速记 · 不评分", html)
 
     def test_dynamic_jd_flow_passes_analysis_and_auto_ingests_sources(self):
         app = read("app", "web", "app.js")

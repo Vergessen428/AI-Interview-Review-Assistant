@@ -68,6 +68,17 @@ function renderChangeItem(item, expanded = false) {
     details.append(history);
   }
   if (previous || item.after) card.append(details);
+  if (item.target_key === 'user-conversion:报名' && item.status === 'first_answer' && item.after) {
+    const next = textElement('div', '', 'transfer-prompt');
+    next.append(textElement('span', '如果先随机分组，再让用户访问活动页，分母还一样吗？'));
+    const link = textElement('a', '换个条件再答 ↗');
+    link.href = '/demo/#review/transfer';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.title = '打开合成练习，不上传本场材料，不计入评分';
+    next.append(link);
+    card.append(next);
+  }
   if (item.after?.question_id && ['prompted','partial','recurring'].includes(item.status)) {
     const source = item.after;
     const practice = homeButton('练这道题', () => openHomePractice(source.interview_id, source.question_id, practice));
