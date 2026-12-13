@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from .applications import application_fields, application_id, application_index, unpack_archive
-from .coaching_evidence import audit_coaching
+from .coaching_evidence import audit_coaching, practice_view
 from .data_retention import transcript_eligible
 from .score_evidence import limit_sparse_score
 from .demo_interview import (DEMO_APPLICATION_ID, SAMPLE_ASSESSMENT_FIELDS, has_legacy_sample_scores,
@@ -33,7 +33,7 @@ from .practice_feedback import attempt_feedback, conversion_exercise
 from .growth_practice import GrowthPractice
 from .local_store import StoreDataError, read_json_value
 from .resume_store import MAX_RESUME_CHARS
-from .pm_skills import normalise_jd_profile
+from .coaching_mode import mode_preference, profile_for, refresh_general_quality, resolve_mode
 from .practice_cases import (case_source_fields, practice_application, practice_catalog,
                              practice_question_outline, retain_legacy_case_source)
 from .practice_replay import published_review
@@ -153,7 +153,7 @@ class InterviewStore:
         now = self._now()
         record = self._normalise(payload)
         self._separate_notes(record)
-        record["jd_profile"] = normalise_jd_profile(record.get("job_description", ""), record.get("jd_analysis"), record.get("role", ""), record.get("jd_profile"))
+        record["jd_profile"] = profile_for(record)
         record.update({"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, "review": None})
         return record
 
@@ -165,13 +165,15 @@ class InterviewStore:
         self._refresh_question_evidence(record)
         audit_coaching(record)
 
-    def seed_practice_archive(self):
+    def seed_practice_archive(self, *, include_general=True):
         """Start a new showcase with a complete set, never reseed a user's saved or cleared archive."""
         with self._lock:
             if os.path.exists(self.path):
                 return False
             positions, records = {}, []
             for key, case in practice_catalog().items():
+                if not include_general and case.get("coaching_mode") == "general":
+                    continue
                 aid = stable_id("application", case["company"], case["role"], case["team"])
                 positions.setdefault(aid, {**application_fields(case), "id": aid})
                 record = self._new_record({**case, "status": "已面试"})
@@ -285,7 +287,17 @@ class InterviewStore:
                         merged["jd_analysis"] = None
                     if "jd_profile" not in payload:
                         merged["jd_profile"] = None
-                merged["jd_profile"] = normalise_jd_profile(merged.get("job_description", ""), merged.get("jd_analysis"), merged.get("role", ""), merged.get("jd_profile"))
+                role_changed = merged.get("role") != record.get("role")
+                previous_mode = resolve_mode(record)
+                if (merged.get("coaching_mode") != record.get("coaching_mode")
+                        and isinstance(record.get("review"), dict)):
+                    # Legacy reviews always used the product framework. Retain them on read,
+                    # but respect an explicit switch even if today's auto choice is general.
+                    previous_mode = record["review"].get("coaching_mode", "pm")
+                mode_changed = resolve_mode(merged) != previous_mode
+                if mode_changed or role_changed:
+                    merged.pop("jd_profile", None)
+                merged["jd_profile"] = profile_for(merged)
                 merged["updated_at"] = self._now()
                 records[index] = merged
                 transcript_changed = merged.get("transcript") != record.get("transcript")
@@ -294,7 +306,7 @@ class InterviewStore:
                     merged.pop("transcript_cleared_at", None)
                     merged.pop("cleared_builtin_demo", None)
                 date_changed = merged.get("date") != record.get("date")
-                if (transcript_changed or jd_changed or date_changed) and isinstance(merged.get("review"), dict):
+                if (transcript_changed or jd_changed or date_changed or mode_changed or role_changed) and isinstance(merged.get("review"), dict):
                     merged["review_stale"] = True
                     self._refresh_question_evidence(merged)
                     audit_coaching(merged)
@@ -334,12 +346,14 @@ class InterviewStore:
             if changed:
                 review.setdefault("review_quality", {})["answered_questions"] = sum(
                     bool(q.get("answer_summary") or q.get("evidence_quality") == "verified") for q in questions)
+                refresh_general_quality(review)
                 record["updated_at"] = self._now()
                 self._write_all(records)
             return changed
 
     def save_review(self, interview_id: str, review: Dict[str, Any], expected_transcript: Optional[str] = None,
-                    expected_jd: Optional[str] = None, expected_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
+                    expected_jd: Optional[str] = None, expected_date: Optional[str] = None,
+                    expected_role: Optional[str] = None) -> Optional[Dict[str, Any]]:
         with self._lock:
             records = self._read_all()
             for index, record in enumerate(records):
@@ -352,6 +366,9 @@ class InterviewStore:
                 if expected_date is not None and (record.get("date") or "") != expected_date:
                     raise ValueError("生成期间面试日期已变更，请按新日期重新复盘。")
                 stored_review = copy.deepcopy(review) if isinstance(review, dict) else {}
+                if ((expected_role is not None and expected_role != record.get("role", ""))
+                        or ("coaching_mode" in stored_review and stored_review["coaching_mode"] != resolve_mode(record))):
+                    raise ValueError("生成期间岗位或复盘方式已变更，请按新材料重新复盘。")
                 previous_review = record.get("review") if isinstance(record.get("review"), dict) else {}
                 identify_review(stored_review)
                 archive = list(previous_review.get("unmatched_practice") or [])
@@ -566,6 +583,39 @@ class InterviewStore:
                     return copy.deepcopy(record)
         return None
 
+    def add_scenario_attempt(self, interview_id, action_id, payload):
+        """Keep self-practice outside review/action scores and future model inputs."""
+        def field(key, limit):
+            value = payload.get(key)
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                raise ValueError("请核对练习题和回答，回答最多 4,000 字。")
+            return value.strip()
+
+        entry = {k: field(k, limit) for k, limit in (
+            ("id", 64), ("scenario_id", 100), ("prompt", 1200), ("response", 4000))}
+        entry["action_id"] = action_id
+        with self._lock:
+            records, registered = self._read_bundle()
+            self._prepare_records(records, registered)
+            record = next((r for r in records if r.get("id") == interview_id), None)
+            if not record:
+                return None
+            actions = (record.get("review") or {}).get("action_plan") or []
+            found = [practice_view(action) for action in actions if action.get("id") == action_id]
+            if (len(found) != 1 or record.get("review_stale") or not record.get("transcript")
+                    or found[0].get("action") != payload.get("expected_practice")):
+                raise InterviewEditConflict("原练习已更新，请保留试答并重新打开这场复盘。")
+            entry["practice"] = found[0]["action"]
+            history = record.setdefault("scenario_attempts", [])
+            prior = next((attempt for attempt in history if attempt.get("id") == entry["id"]), None)
+            if prior is not None:
+                if any(prior.get(k) != v for k, v in entry.items()):
+                    raise InterviewEditConflict("这次试答已经保存，请重新打开练习。")
+                return copy.deepcopy(history)
+            history.append({**entry, "created_at": self._now()})
+            self._write_all(records, registered)
+            return copy.deepcopy(history)
+
     def add_action_attempt(
         self,
         interview_id: str,
@@ -725,15 +775,13 @@ class InterviewStore:
                     review["questions"] = complete_block_questions(transcript, questions, practice_question_outline(transcript))
                 identify_review(review)
                 self._refresh_question_evidence(record)
+                if not record.get("review_stale") and not record.get("transcript_cleared"):
+                    refresh_general_quality(review)
                 restore_diagnostic_sources(record)
                 limit_sparse_score(review, historical=True)
                 audit_coaching(record)
-            record["jd_profile"] = normalise_jd_profile(
-                record.get("job_description", ""),
-                record.get("jd_analysis"),
-                record.get("role", ""),
-                record.get("jd_profile"),
-            )
+            record.setdefault("coaching_mode", "auto")
+            record["jd_profile"] = profile_for(record)
         # Rebuild derived labels on read so restored archives and deletions use current evidence.
         self._apply_validations(records, registered)
         return records
@@ -768,6 +816,8 @@ class InterviewStore:
                 continue
             value = str(payload.get(field, "")).strip()
             result[field] = value[:limit]
+        if not partial or "coaching_mode" in payload:
+            result["coaching_mode"] = mode_preference(payload.get("coaching_mode", "auto"))
         if not partial or "outcome" in payload:
             outcome = str(payload.get("outcome", "")).strip().lower()
             result["outcome"] = outcome if outcome in {"passed", "failed", "pending"} else ""
@@ -878,6 +928,7 @@ class InterviewStore:
             "has_review": bool(record.get("review")),
             "review_stale": bool(record.get("review_stale")),
             "needs_review_evidence": review_needs_evidence(record),
+            "coaching_mode": record.get("coaching_mode", "auto"),
             "notes_only": bool((record.get("personal_notes") or record.get("note_rehearsal")) and not record.get("transcript")),
             "preview_question": "" if record.get("review_stale") or record.get("transcript_cleared") else question,
             "action_count": len(actions),

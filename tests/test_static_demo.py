@@ -65,12 +65,12 @@ class StaticDemoSmokeTests(unittest.TestCase):
                 self.assertIsNone(archive.testzip())
                 self.assertEqual(len(set(archive.namelist())), len(archive.namelist()))
                 for name in archive.namelist():
-                    self.assertTrue(name.startswith("Autumn-PM-Coach/"))
+                    self.assertTrue(name.startswith("Interview-Coach/"))
                     self.assertNotRegex(name, r"(?:/data/|/\.env|/\.\./|/\.git|\.jsonl|/local_notes/)")
-                self.assertTrue(archive.getinfo("Autumn-PM-Coach/启动练习.command").external_attr >> 16 & 0o100)
+                self.assertTrue(archive.getinfo("Interview-Coach/启动练习.command").external_attr >> 16 & 0o100)
                 archive.extractall(temp)
-            root = Path(temp) / "Autumn-PM-Coach"
-            self.assertEqual((root / "Autumn-PM-Coach.html").read_text(encoding="utf-8"), html)
+            root = Path(temp) / "Interview-Coach"
+            self.assertEqual((root / "Interview-Coach.html").read_text(encoding="utf-8"), html)
             # Run the extracted modules in a fresh interpreter without the repository on its path.
             run = subprocess.run(
                 [sys.executable, "-B", "-c",
@@ -78,7 +78,7 @@ class StaticDemoSmokeTests(unittest.TestCase):
                  "print(len(app.STORE.workspace()['applications']), len(app.STORE.list()))"],
                 cwd=root, env={"APP_DEMO_MODE": "0", "APP_PRACTICE_WORKSPACE": "1", "PYTHONUTF8": "1"},
                 capture_output=True, text=True, check=True, timeout=15)
-            self.assertEqual(run.stdout.strip(), "3 5")
+            self.assertEqual(run.stdout.strip(), "5 7")
             self.assertTrue((root / "app/data/practice/interviews.json").is_file())
             self.assertFalse((root / "app/data/interviews.json").exists())
 

@@ -32,6 +32,8 @@ class PracticeCaseExists(ValueError):
 @lru_cache(maxsize=1)
 def practice_catalog():
     entries = json.loads((CASE_DIR / "catalog.json").read_text(encoding="utf-8"))
+    general = json.loads((CASE_DIR / "general.json").read_text(encoding="utf-8"))
+    entries.extend({**case, "coaching_mode": "general"} for case in general)
     return {case["id"]: {**case, "transcript": (CASE_DIR / (case["id"] + ".txt")).read_text(encoding="utf-8").strip()}
             for case in entries}
 

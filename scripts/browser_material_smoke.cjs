@@ -162,6 +162,30 @@ async function checkPracticeImport(browser, base) {
         const transfer = page.locator('#round-changes .transfer-prompt a');
         await transfer.waitFor();
         assert.equal(await transfer.getAttribute('href'), '/demo/#review/transfer');
+        // The scenario is optional and should never replace the original, staged exercise.
+        const scene = page.locator('#round-lead .scenario-start');
+        const topics = page.locator('#workshop .workshop-topics');
+        const answer = page.locator('#workshop textarea');
+        await scene.click();
+        await topics.selectOption('engineering-v1');
+        await answer.fill('先验证接口调用的延迟，再决定是否加缓存。');
+        await topics.selectOption('threshold-v1');
+        assert.equal(await answer.inputValue(), '');
+        await topics.selectOption('engineering-v1');
+        assert.match(await answer.inputValue(), /加缓存/);
+        await page.locator('#workshop button[type=submit]').click();
+        const pair = page.locator('#workshop .workshop-pair');
+        await pair.waitFor();
+        assert.match(await pair.innerText(), /加缓存/);
+        await page.locator('#workshop input[type=checkbox]').first().check();
+        assert.match(await page.locator('.workshop-checks p').innerText(), /先补上/);
+        await page.locator('#workshop-close').click();
+        await scene.click();
+        await topics.selectOption('engineering-v1');
+        assert.match(await pair.innerText(), /加缓存/);
+        await page.locator('#workshop-close').click();
+        await page.locator('#round-lead .practice-history').click();
+        assert.ok(await page.locator('.action-item textarea:focus').count());
         assert.equal(modelRequests, 0);
       }
       if (n === 2) {
@@ -234,6 +258,25 @@ async function checkPracticeImport(browser, base) {
     await page.locator('#brand-home').click();
     await page.locator('#workspace-home').waitFor();
     await snap('home');
+    for (const id of ['support-r1', 'success-r1']) {
+      await fillCase(id);
+      await page.locator('#save-button.with-example').waitFor();
+      assert.equal(await page.locator('#coach-mode').inputValue(), 'general');
+      await page.locator('#coach-mode').selectOption('pm');
+      assert.equal(await page.locator('#save-button').innerText(), '保存档案');
+      await page.locator('#coach-mode').selectOption('general');
+      await page.locator('#save-button.with-example').click();
+      await page.locator('#review-panel').waitFor();
+      assert.equal(await page.locator('#review-state').innerText(), '通用面试 · 合成示例');
+      assert.equal(await page.locator('#review-content .question-item').count(), 2);
+      assert.equal(await page.locator('#round-diagnosis .skill-score-grid').count(), 0);
+      await page.locator('#round-lead .scenario-start').click();
+      assert.match(await page.locator('#workshop-title').innerText(), id === 'support-r1' ? /排查异常/ : /影响范围/);
+      await page.locator('#workshop-close').click();
+      await page.locator('#brand-home').click();
+      await page.locator('#workspace-home').waitFor();
+    }
+    assert.equal(modelRequests, 1);
     await page.locator('#home-new-interview').click();
     const draft = page.locator('#interview-form [name=transcript]');
     await draft.fill('先保留我的手记，再看示例。');
@@ -363,6 +406,7 @@ async function checkMaterialEditor() {
     await memo.goto(base + '/#new');
     await memo.locator('#interview-form [name="company"]').fill('面后回忆示例公司');
     await memo.locator('#interview-form [name="role"]').fill('练习专员');
+    await memo.locator('#coach-mode').selectOption('general');
     await memo.locator('#after-notes > summary').click();
     await memo.locator('#note-questions').click();
     await memo.locator('#note-questions-panel textarea').first().fill('我事后才想起随机分组。');
@@ -372,10 +416,12 @@ async function checkMaterialEditor() {
     await memo.reload();
     await memo.locator('#note-questions-panel textarea').first().waitFor();
     assert.equal(await rewrite.inputValue(), '下一次先说明分组方法。');
+    assert.equal(await memo.locator('#coach-mode').inputValue(), 'general');
     const created = memo.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/api/interviews'));
     await memo.locator('#save-button').click();
     const saved = (await (await created).json()).interview;
     assert.equal(saved.transcript, '');
+    assert.equal(saved.coaching_mode, 'general');
     assert.equal(saved.review, null);
     assert.match(saved.personal_notes, /我事后才想起随机分组/);
     await memo.waitForURL('**/#interview/' + saved.id);

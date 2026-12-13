@@ -120,9 +120,8 @@ async function renderRoundChanges() {
   if (request !== roundChangeRequest || app.current !== record || !Object.hasOwn(memory.interview_changes || {}, record.id)) return;
   section.hidden = false;
   const items = roundChangeItems(record.id, memory);
-  if (!items.length) {
-    section.append(textElement('h3', '本场尚未找到可对照的回答'),
-      textElement('p', '可以先看下面的逐题复盘。后续遇到同类问题，再用两场原话核对变化。', 'home-note'));
+  if (!items.some(item => item.status !== 'unverified')) {
+    section.hidden = true;
     return;
   }
   section.append(textElement('h3', '和以前相比，这场有什么变化'), renderChangeItem(items[0], items[0].status !== 'unverified'));
@@ -222,23 +221,4 @@ function renderLocalChanges(memory) {
     choices.append(button);
   }
   select(items.find(item => item.status !== 'first_answer') || items[0]);
-}
-
-// In the separate practice workspace the first visit starts on a historical
-// exercise that can be checked against a later interview. Drafts, a pinned
-// question and the last open round always take precedence.
-function showPracticeStart(reviewed, button) {
-  if (growthMemory?.scope !== 'practice') return;
-  const history = window.AnswerComparison.history(growthMemory);
-  const example = history.find(item => item.status === 'recurring' && item.after.question_id &&
-    reviewed.some(r => r.practice_case_id && r.id === item.after.interview_id) &&
-    history.some(later => later.target_key === item.target_key && later.before.interview_id === item.after.interview_id &&
-      later.status === 'first_answer'));
-  if (!example) return;
-  const source = example.after;
-  $('#home-kicker').textContent = '试答练习 · ' + source.company + ' · ' + source.round_name;
-  $('#home-headline').textContent = source.question;
-  $('#home-context').textContent = '这道题连续两场都卡在同一步。先自己答一遍，再对照后来那场的首答。';
-  button.textContent = '试答这道题';
-  button.onclick = () => openHomePractice(source.interview_id, source.question_id, button);
 }

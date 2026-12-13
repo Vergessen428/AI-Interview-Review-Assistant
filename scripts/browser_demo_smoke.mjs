@@ -11,7 +11,7 @@ const {chromium} = createRequire(import.meta.url)('playwright');
 const base = process.env.STATIC_DEMO_URL || 'http://127.0.0.1:8766/';
 const out = process.env.ARTIFACTS || 'artifacts';
 await mkdir(out, {recursive:true});
-const standalone = path.resolve(out, 'Autumn-PM-Coach.html');
+const standalone = path.resolve(out, 'Interview-Coach.html');
 execFileSync('python3', ['-B', 'scripts/bundle_static_demo.py', standalone, '--kit']);
 const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
 const errors = [];
@@ -36,7 +36,7 @@ async function visit(url, width, height) {
     }
   });
   await page.goto(url);
-  await page.locator('#comparison .ac-before').waitFor();
+  await page.locator('.decision-pair article').first().waitFor();
   assert.equal(await page.locator('#return-app').isVisible(), false, 'Standalone demos must not offer a workbench');
   return page;
 }
@@ -59,6 +59,97 @@ async function choicesInView(page) {
   assert.ok(header <= top && bottom <= end, 'Retry choices obscured: ' + positions.join(', '));
   assert.ok(await page.locator('.choices input:focus').count());
 }
+async function verifyCoach(page) {
+  assert.equal(await page.locator('.nav a').count(),4);
+  assert.equal(await page.locator('.brand b').textContent(), '面试教练');
+  assert.equal(await page.locator('.decision-pair article').count(),2);
+  await visible(page, '.decision-pair', '欢迎券推迟一周');
+  await visible(page, '.decision-pair', '把重做排序移出了');
+  const cards = page.locator('.decision-pair article');
+  for (let i=0; i<2; i++) {
+    const excerpt = await cards.nth(i).locator('blockquote p').innerText();
+    await cards.nth(i).locator('[data-exchange]').click();
+    await visible(page, '#modal .cited',excerpt);
+    assert.equal(await page.locator('#modal .turn').count(),4);
+    await page.keyboard.press('Escape');
+  }
+  await page.locator('#decision-proof').click();
+  await visible(page,'#modal .cited','八家原先导入失败的店');
+  await page.keyboard.press('Escape');
+  await fits(page);
+  await page.locator('a[href="#review/coach"]').click();
+  const role = name => page.locator('[data-drill=' + name + ']');
+  const reply = page.locator('#reply');
+  const submit = page.locator('#drill [type=submit]');
+  assert.equal(await page.locator('.drill-options button').count(),3);
+  assert.equal(await page.locator('.nav [aria-current=page]').getAttribute('data-view'), 'review');
+  await visible(page,'#practice-prompt','签新店');
+  await reply.fill(' ');
+  await submit.click();
+  assert.ok(!(await reply.evaluate(el => el.checkValidity())));
+  await page.locator('#weak-answer').click();
+  const initial = await reply.inputValue();
+  await submit.click();
+  await visible(page,'.coach-probe', '去哪三家');
+  await page.locator('.coach-check input').first().check();
+  await visible(page,'.coach-probe', '当天就能完成审核');
+  await page.locator('#example summary').click();
+  await visible(page,'#example', '上架卡住');
+  await visible(page,'#example', '听不出');
+  await fits(page);
+  await page.locator('#revise').click();
+  await visible(page,'.coach-probe','当天就能完成审核');
+  assert.equal(await reply.inputValue(),initial);
+  const next = '明天先帮上架卡住的三家店，新签审核至少一周。';
+  await reply.fill(next);
+  await role('delivery').click();
+  await visible(page,'#practice-prompt','周五');
+  assert.equal(await reply.inputValue(),'');
+  const draft = '推迟项目交付，保留旧系统写入。';
+  await reply.fill(draft);
+  await role('engineering').click();
+  await visible(page,'#practice-prompt','加缓存');
+  assert.equal(await reply.inputValue(),'');
+  const raw = '<b>先改批量读取</b>，避免数据不一致。';
+  await reply.fill(raw);
+  await submit.click();
+  await visible(page,'.coach-quote', raw);
+  assert.equal(await page.locator('.coach-quote b').count(),0);
+  for (const checkbox of await page.locator('.coach-check input').all()) await checkbox.check();
+  await visible(page,'.coach-probe','延迟反而升高');
+  await page.locator('#back').click();
+  await page.locator('.decision-pair').waitFor();
+  await page.locator('a[href="#review/coach"]').click();
+  await visible(page,'.coach-probe','延迟反而升高');
+  await role('delivery').click();
+  assert.equal(await reply.inputValue(),draft);
+  await role('operations').click();
+  assert.equal(await reply.inputValue(),next);
+  await submit.click();
+  assert.equal(await page.locator('.coach-check :checked').count(),0);
+  await page.locator('.prior-attempt summary').click();
+  await visible(page,'.prior-attempt', initial);
+  await visible(page,'.coach-prompt > .coach-quote',next);
+  await page.locator('#revise').click();
+  await page.locator('#cancel-revision').click();
+  await visible(page,'.coach-prompt > .coach-quote',next);
+  await fits(page);
+  if (page.viewportSize().width === 1440) await shot(page,'coach-revision');
+  page.once('dialog', d => d.accept());
+  await page.locator('#clear-coach').click();
+  assert.equal(await reply.inputValue(),'');
+  await role('delivery').click();
+  assert.equal(await reply.inputValue(),draft);
+  await page.reload();
+  await role('delivery').click();
+  assert.equal(await reply.inputValue(),'');
+  await page.locator('#back').click();
+  await page.locator('.decision-pair').waitFor();
+  await page.locator('a[href="#review/opening"]').click();
+  await page.locator('#comparison .ac-before').waitFor();
+}
+
+
 async function compareAndPractice(page) {
   assert.equal(await page.locator('.nav a:visible').count(), 4);
   assert.equal(await page.locator('.job').count(), 3);
@@ -207,7 +298,7 @@ async function verifyGrowth(page) {
   const after = await page.locator('#observations').innerText();
   await periods.last().click();
   assert.equal(await page.locator('#observations').innerText(),after);
-  assert.equal(await page.locator('.boundary a').count(),2);
+  assert.equal(await page.locator('.boundary .row-links a').count(),2);
   await visible(page, '.boundary', '次日留存');
   await page.locator('#show-task-source').click();
   await visible(page, '#modal .cited', '补答 · 第 11 行');
@@ -304,6 +395,7 @@ async function verifyNotes(page) {
 try {
   const desktop = await visit(base,1440,950);
   await shot(desktop,'static-demo-desktop',true);
+  await verifyCoach(desktop);
   await compareAndPractice(desktop);
   await verifyTransfer(desktop);
   await verifyCasebook(desktop);
@@ -313,14 +405,21 @@ try {
   await desktop.close();
 
   const file = await visit(pathToFileURL(standalone).href,1280,720);
+  await verifyCoach(file);
   assert.ok(await file.locator('#lesson .primary').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
   await compareAndPractice(file);
   await verifyTransfer(file);
   await verifyNotes(file);
+  await file.goto(pathToFileURL(standalone).href+'#review/coach');
+  await file.reload();
+  await visible(file,'#practice-prompt','签新店');
+  await file.locator('#back').click();
+  await file.locator('.decision-pair').waitFor();
   await file.close();
 
   const mobile = await visit(base,390,844);
   await shot(mobile,'static-demo-mobile',true);
+  await verifyCoach(mobile);
   await mobile.locator('#lesson a').click();
   await mobile.locator('#try').click();
   await mobile.locator('.choices label').first().click();
@@ -334,6 +433,10 @@ try {
   for (const width of [390,320,768,1024]) {
     await mobile.setViewportSize({width,height:844});
     await mobile.locator('.brand').click();
+    await fits(mobile);
+    await mobile.locator('a[href="#review/coach"]').click();
+    await fits(mobile);
+    await mobile.locator('[data-drill=engineering]').click();
     await fits(mobile);
     if (width <= 900) await mobile.locator('#archive-toggle').click();
     await mobile.locator('#round-list [data-round=a-growth-r2]').click();
@@ -349,7 +452,7 @@ try {
   await mobile.close();
   assert.deepEqual(badRequests, []);
   assert.deepEqual(errors, []);
-  console.log('Five cases, 25 questions, 30 skill panels, three report cutoffs, practice, notes and offline navigation passed.');
+  console.log('Cross-company review, three role drills, five cases, 25 questions, 30 skill panels, three report cutoffs, practice, notes and offline navigation passed.');
 } catch (error) {
   for (const context of browser.contexts()) for (const page of context.pages()) {
     console.error('Page:', page.url(), errors, badRequests);

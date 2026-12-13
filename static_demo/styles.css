@@ -490,3 +490,103 @@ dd { margin:2px 0 0; font-size:16px; font-weight:650 }
   .transfer-results b { font-size:16px }
   .transfer-task .outline { padding-inline:12px }
 }
+
+/* The coach starts with one useful decision, grounded in two different questions. */
+.decision-cover .cover-copy { padding-block:27px }
+.decision-cover .row-links { margin-top:17px }
+.decision-cover h2 { margin:8px 0 }
+.decision-label { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 15px; margin:23px 0 13px }
+.decision-pair,.coach-spread { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }
+.decision-pair article { display:flex; flex-direction:column; padding:21px 25px 13px }
+.decision-pair .eyeline { color:var(--rust) }
+.decision-pair time { font:italic 16px Georgia,serif; color:var(--muted) }
+.decision-pair h3 { font-size:clamp(16px,1.18vw,19px); line-height:1.7; margin:11px 0 14px }
+.decision-pair blockquote { border-left:3px solid #88a783; padding-left:15px; margin-top:auto }
+.decision-pair small { font-size:12px }
+.decision-pair p { margin-top:4px; color:#354c40 }
+.decision-pair mark { padding-block:2px; background:#f8ebc8; color:#273a30; font-weight:550 }
+.decision-pair .text-link { align-self:flex-start; margin-top:6px; font-size:13px }
+.decision-tip { margin-top:16px }
+.decision-tip .source { margin-left:auto; flex-shrink:0; padding-block:8px }
+.drill-options { display:flex; align-items:stretch; margin-bottom:20px; gap:9px }
+.drill-options button { display:flex; align-items:center; justify-content:center; gap:8px; color:#405c4c; font-weight:600; padding:10px 19px; border:1px solid #d3dccf; border-radius:23px; font-size:15px }
+.drill-options button:hover { background:#e5ecdf }
+.drill-options button[aria-pressed=true] { color:var(--surface); background:var(--pine); border-color:var(--pine) }
+.drill-options small { font-size:12px; font-weight:400; color:inherit }
+.coach-spread { align-items:start; grid-template-columns:minmax(0,1fr) minmax(0,1.06fr) }
+.coach-spread .paper { padding:clamp(21px,2.05vw,32px) }
+.coach-prompt { background:#f5efdc; border-color:#e5ddc4 }
+.coach-prompt .eyeline,.coach-probe small { color:#874720 }
+.coach-prompt h2 { font-size:clamp(22px,1.9vw,31px); margin-top:10px; line-height:1.5 }
+.coach-prompt ul { padding-left:1.1em; margin-top:19px }
+.coach-prompt li { padding-left:4px; line-height:1.85 }
+.coach-prompt li::marker { color:#ae6436 }
+.coach-prompt li+li { margin-top:9px }
+.coach-draft label,.coach-check h3 { font:bold 23px/1.5 var(--serif); color:var(--pine) }
+.coach-draft p,.coach-check .meta { font-size:14px; margin:7px 0 16px; color:#516658 }
+.coach-draft textarea { display:block }
+.coach-spread .foot-row { justify-content:space-between; gap:8px; margin-top:15px }
+.coach-check label { display:flex; align-items:flex-start; gap:10px; padding:10px 0; line-height:1.6; cursor:pointer; border-top:1px solid var(--line); font-weight:550 }
+.coach-check label:has(:checked) { color:#296346 }
+.coach-check input[type=checkbox] { flex-shrink:0; width:17px; height:17px; margin:3px 0 0; padding:0; accent-color:var(--pine) }
+.coach-probe { background:var(--pale); border-radius:10px; padding:14px 17px; margin:10px 0 16px }
+.coach-probe small { font-weight:600 }
+.coach-probe p { margin:4px 0 0; line-height:1.75; font-size:15px; color:var(--pine) }
+.coach-quote { padding:13px 17px; background:#fffef9; border-radius:9px; margin:20px 0 0; overflow-wrap:anywhere }
+.coach-quote p { margin-top:3px; white-space:pre-wrap }
+.coach-spread summary { font-size:14px; color:#265e46; font-weight:600; padding:7px 0 }
+.coach-spread details { border-block:1px solid var(--line); padding:5px 0 }
+.coach-spread details[open] { padding-bottom:13px }
+.coach-prompt .prior-attempt { margin-top:12px; border:none }
+.coach-spread details .coach-quote { margin-top:7px }
+.coach-check .coach-quote { background:#edf3ec; font-size:14px }
+.coach-check .coach-quote:first-of-type { background:#f9f2e6 }
+.coach-check .why { margin:6px 0 11px; color:#874720; font-size:14px }
+#self-review:focus { outline:none }
+@media (min-width:901px) and (max-height:850px) {
+  .decision-cover .cover-copy { padding-block:16px }
+  .decision-cover .row-links { margin-top:9px }
+  .decision-cover h2 { margin:5px 0 3px }
+  .decision-cover .primary { min-height:38px; padding-block:8px }
+  .decision-label { margin:15px 0 9px }
+  .decision-pair article { padding:13px 19px 6px }
+  .decision-pair h3 { margin:6px 0 9px }
+  .decision-pair p { font-size:14px; line-height:1.75 }
+  .decision-pair .text-link { margin-top:2px }
+  .decision-tip { margin-top:13px; padding:13px 18px }
+}
+@media (max-width:1140px) {
+  .decision-pair,.coach-spread { gap:13px }
+  .decision-pair article { padding:16px 18px 8px }
+  .decision-pair p { font-size:14px }
+  .coach-spread .paper { padding:18px }
+}
+@media (max-width:780px) {
+  .decision-pair,.coach-spread { grid-template-columns:minmax(0,1fr) }
+  .decision-cover .cover-copy { padding:18px 17px 86px }
+  .decision-cover .row-links { gap:6px 17px; margin-top:12px }
+  .decision-cover .primary { font-size:13px; padding:9px 13px; min-height:38px }
+  .decision-cover .text-link { font-size:13px }
+  .decision-cover .arrow { display:none }
+  .decision-cover:after { background:linear-gradient(#f4efde 35%,#f4efdef5 61%,transparent 88%) }
+  .decision-cover:before { background-size:auto 60%; background-position:right bottom }
+  .decision-label { margin:18px 0 10px; gap:2px 8px }
+  .decision-label h3 { font-size:16px }
+  .decision-pair h3 { margin:6px 0 8px }
+  .decision-pair blockquote { padding-left:10px }
+  .decision-pair .text-link { margin-top:3px }
+  .decision-tip { gap:3px }
+  .decision-tip .source { margin:0; align-self:flex-start }
+  .drill-options { margin-bottom:14px; gap:7px }
+  .drill-options button { flex:1; flex-direction:column; gap:2px; font-size:14px; padding:8px 4px; border-radius:11px }
+  .coach-spread .paper { padding:16px 17px }
+  .coach-prompt h2 { margin-top:6px; font-size:20px }
+  .coach-prompt ul { margin-top:11px; font-size:14px }
+  .coach-prompt li+li { margin-top:6px }
+  .coach-draft label,.coach-check h3 { font-size:19px }
+  .coach-draft textarea { height:7.5em }
+  .coach-spread .primary { padding-inline:14px }
+  .coach-spread .text-link { font-size:13px }
+  .coach-spread .coach-probe,.coach-spread .foot-row { scroll-margin-bottom:110px }
+  .coach-spread .coach-quote { font-size:14px }
+}

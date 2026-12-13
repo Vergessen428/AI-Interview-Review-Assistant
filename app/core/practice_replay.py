@@ -1,4 +1,4 @@
-"""One adapter for the five bundled, public Markdown reviews.
+"""Load an exact, public practice case with its matching coaching mode.
 
 No user paths or user-authored reports are parsed. The immutable recording and
 JD have to match the catalog, and each historical judgment must still pass the
@@ -173,6 +173,12 @@ def published_review(record):
     if (not case or any(case[name] != record.get(name) for name in fields)
             or any(record.get(k) for k in ("resume_id", "resume_context", "personal_notes", "note_rehearsal", "research_context", "jd_analysis"))):
         raise ValueError("材料与练习原稿不一致，不能套用示例复盘。请按当前材料保存并重新复盘。")
+    general = case.get("coaching_mode") == "general"
+    if record.get("coaching_mode", "auto") not in ("auto", "general" if general else "pm"):
+        raise ValueError("复盘方式与示例不一致。请按当前材料保存并重新复盘。")
+    if general:
+        from .general_examples import example_review
+        return example_review(case)
     try:
         source = (CASE_DIR / "reviews" / (case["id"] + ".md")).read_text(encoding="utf-8")
         return _replay_review(case, source)

@@ -1,4 +1,4 @@
-"""Local web application for the Autumn PM interview assistant."""
+"""Local web application for the Interview Coach."""
 
 import argparse
 import functools
@@ -40,12 +40,13 @@ from core.growth_memory import growth_population, report_source_version, build_c
 from core.models import GeminiLocationError
 from core.interview_review import GrowthModelError, extract_job_description, generate_growth_report, generate_interview_review, generate_note_questions, repair_question_assessments, sample_reviewed_interview
 from core.interview_store import InterviewEditConflict, InterviewStore
-from core.practice_cases import PracticeCaseExists
+from core.practice_cases import PracticeCaseExists, practice_catalog
 from core.local_store import StoreDataError
 from core.model_provider import ModelNotConfiguredError, build_model, load_dotenv
 from core.multipart import parse_multipart
 from core.memory_override_store import MemoryOverrideStore, scoped_gap_key
-from core.pm_skills import normalise_jd_profile, public_skills
+from core.pm_skills import public_skills
+from core.coaching_mode import profile_for, resolve_mode
 from core.research_grounding import RELEVANCE_METHOD, ResearchGroundingError, assess_public_source, build_search_query, build_search_queries, derive_research_topic, discover_public_sources, enrich_public_candidate, is_allowed_public_post_url, normalise_platform, run_research_agent
 from core.research_store import ResearchStore
 from core.resume_store import ResumeStore
@@ -153,7 +154,8 @@ def seed_demo_data() -> None:
     """In demo mode, make sure a visitor lands on a fully worked example."""
     if not (PRACTICE_WORKSPACE or DEMO_MODE) or startup_recovery_status().get("recovery_required"):
         return
-    STORE.seed_practice_archive()
+    # Public APIs mirror the five interviews in the static growth replay.
+    STORE.seed_practice_archive(include_general=PRACTICE_WORKSPACE)
 
 
 def redact_company_for_model(value: Any, company: str) -> Any:
@@ -385,7 +387,8 @@ def run_review_request(interview_id: str, payload: Dict[str, Any]) -> Dict[str, 
         ref["sent_to_model"] = True
     review["memory_retrieval"] = retrieval
     saved = STORE.save_review(interview_id, review, expected_transcript=record["transcript"],
-                              expected_jd=record.get("job_description", ""), expected_date=record.get("date") or "")
+                              expected_jd=record.get("job_description", ""), expected_date=record.get("date") or "",
+                              expected_role=record.get("role", ""))
     if saved is None:
         raise ValueError("保存复盘失败。")
     STORE.reconcile_validations()
@@ -801,16 +804,23 @@ class AssistantHandler(BaseHTTPRequestHandler):
             return
         static_types = {
             "/app.js": "application/javascript; charset=utf-8",
+            "/coach-drills.js": "application/javascript; charset=utf-8",
+            "/coach-workshop.js": "application/javascript; charset=utf-8",
+            "/coach.css": "text/css; charset=utf-8",
             "/interview-changes.js": "application/javascript; charset=utf-8",
             "/question-revisit.js": "application/javascript; charset=utf-8",
             "/review-sources.js": "application/javascript; charset=utf-8",
             "/material-drafts.js": "application/javascript; charset=utf-8",
             "/case-import.js": "application/javascript; charset=utf-8",
-            "/cases/catalog.json": "application/json; charset=utf-8",
             "/styles.css": "text/css; charset=utf-8",
             "/home.css": "text/css; charset=utf-8",
             "/workspace-desk.jpg": "image/jpeg",
         }
+        if path == "/cases/catalog.json":
+            # Offer exactly the same cases as the store, fetching transcripts on selection only.
+            self.send_json([{k: v for k, v in case.items() if k != "transcript"}
+                            for case in practice_catalog().values()])
+            return
         if re.fullmatch(r"/cases/reviews/[a-z0-9-]+\.md", path):
             self.send_file(os.path.join(WEB_ROOT, path.lstrip("/")), "text/plain; charset=utf-8")
             return
@@ -1085,20 +1095,26 @@ class AssistantHandler(BaseHTTPRequestHandler):
             resume = str(payload.get("resume_context", "")).strip()
             iid = str(payload.get("interview_id", "")).strip()
             sources = payload.get("research_context") if isinstance(payload.get("research_context"), list) else []
-            if iid:
-                record = STORE.get(iid)
-                if record:
-                    jd = jd or str(record.get("job_description", ""))
-                    resume = resume or str(record.get("resume_context", ""))
-                    sources = sources or reconcile_research_context(record.get("research_context", []))
+            record = (STORE.get(iid) or {}) if iid else {}
+            if record:
+                # Honour an explicitly cleared field in the editor.
+                if "job_description" not in payload:
+                    jd = str(record.get("job_description", ""))
+                if "resume_context" not in payload:
+                    resume = str(record.get("resume_context", ""))
+                if "research_context" not in payload:
+                    sources = reconcile_research_context(record.get("research_context", []))
             sources = reconcile_research_context(sources)
             try:
                 model = build_model() if jd.strip() and resume.strip() else None
                 analysis = payload.get("jd_analysis") if isinstance(payload.get("jd_analysis"), dict) else {}
-                if iid and record:
-                    analysis = analysis or record.get("jd_analysis") or {}
+                if "jd_analysis" not in payload and record.get("job_description") == jd:
+                    analysis = record.get("jd_analysis") or {}
                 prompt_sources = (sources + RESEARCH_STORE.approved_for(str(payload.get("company", "")), str(payload.get("role", "")))) if jd else []
-                result = generate_note_questions(model, jd, resume, prompt_sources, analysis)
+                role = str(payload.get("role", record.get("role", "")))[:120]
+                mode = resolve_mode({"role": role, "jd_analysis": analysis,
+                                     "coaching_mode": payload.get("coaching_mode", record.get("coaching_mode", "auto"))})
+                result = generate_note_questions(model, jd, resume, prompt_sources, analysis, mode=mode, role=role)
                 approved_count = sum(
                     1 for item in prompt_sources
                     if isinstance(item, dict)
@@ -1169,7 +1185,9 @@ class AssistantHandler(BaseHTTPRequestHandler):
             try:
                 model = build_model()
                 analysis = extract_job_description(model, raw_jd)
-                analysis["jd_profile"] = normalise_jd_profile(raw_jd, analysis, analysis.get("role_title", ""))
+                analysis["jd_profile"] = profile_for({"job_description": raw_jd, "jd_analysis": analysis,
+                                                     "role": payload.get("role", ""),
+                                                     "coaching_mode": payload.get("coaching_mode", "auto")})
                 self.send_json({"ok": True, "analysis": analysis, "jd_profile": analysis["jd_profile"]})
             except Exception:
                 self.send_json({"ok": False, "error": "JD 提取失败，请检查 Gemini 网络与配额后重试。"}, 502)
@@ -1189,6 +1207,19 @@ class AssistantHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "未找到对应的题目或建议，请刷新后重试。"}, 404)
             else:
                 self.send_json({"ok": True, "interview": updated})
+            return
+        if len(parts) == 6 and parts[:2] == ["api", "interviews"] and parts[3] == "actions" and parts[5] == "scenarios":
+            try:
+                attempts = STORE.add_scenario_attempt(parts[2], parts[4], payload)
+            except InterviewEditConflict as exc:
+                self.send_json({"ok": False, "error": str(exc), "code": "exercise_changed"}, 409)
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+            else:
+                if attempts is None:
+                    self.send_json({"ok": False, "error": "未找到这场面试。"}, 404)
+                else:
+                    self.send_json({"ok": True, "attempts": attempts})
             return
         if len(parts) == 6 and parts[:2] == ["api", "interviews"] and parts[3] == "actions" and parts[5] == "attempts":
             try:
@@ -1673,7 +1704,7 @@ class AssistantHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_json(self, payload: Dict[str, Any], status: int = 200) -> None:
+    def send_json(self, payload: Any, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Cache-Control", "no-store")
@@ -1693,14 +1724,14 @@ class AssistantHandler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Autumn PM interview assistant")
+    parser = argparse.ArgumentParser(description="Interview Coach")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     args = parser.parse_args()
     validate_bind_security(args.host)
     seed_demo_data()
     server = ThreadingHTTPServer((args.host, args.port), AssistantHandler)
-    print("Autumn PM interview assistant running at http://%s:%s" % (args.host, args.port))
+    print("Interview Coach running at http://%s:%s" % (args.host, args.port))
     if DEMO_MODE:
         print("Demo mode: read-only for visitors; writes need APP_ACCESS_TOKEN.")
     print("Press Ctrl-C to stop.")

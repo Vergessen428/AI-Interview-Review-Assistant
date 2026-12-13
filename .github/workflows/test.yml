@@ -35,6 +35,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Test offline coaching scenarios
+        run: node --test tests/coach_drills.test.cjs
       - name: Install pinned browser test runtime
         run: npm install --no-save --no-package-lock playwright@1.52.0
       - name: Install Chromium

@@ -224,3 +224,151 @@ function showTransfer(source) {
   if (attempts.has(key)) explain(attempts.get(key));
   else choose();
 }
+
+// Open-ended drills use self-reported checks only. Keep this state separate from all
+// recorded answers and attempts, keyed by the fictional scenario rather than a role.
+const drills = window.AUTUMN_DEMO_DATA.drills;
+const coachDrafts = new Map();
+let activeDrill = drills[0].id;
+
+function showCoach() {
+  const drill = drills.find(item => item.id === activeDrill);
+  const draft = coachDrafts.get(drill.id) || {text:'', first:'', checks:new Set(), reviewing:false};
+  coachDrafts.set(drill.id, draft);
+  const revised = draft.first && draft.first !== draft.text;
+  const status = item => {
+    const saved = coachDrafts.get(item.id);
+    return saved?.reviewing ? '已试答' : saved?.text.trim() ? '有草稿' : '';
+  };
+  const quote = (title, text) => `<div class="coach-quote"><small>${title}</small><p>${e(text)}</p></div>`;
+  content.innerHTML = `
+    <div class="drill-options" role="group" aria-label="选择岗位练习">
+      ${drills.map(item => `<button type="button" data-drill="${item.id}" aria-pressed="${item === drill}">
+        ${e(item.role)}${status(item) ? `<small>${status(item)}</small>` : ''}
+      </button>`).join('')}
+    </div>
+    <div class="coach-spread">
+      <section class="paper coach-prompt" aria-labelledby="practice-prompt">
+        <div class="eyeline"><span></span>${e(drill.topic)} · 合成练习</div>
+        <h2 id="practice-prompt">${e(drill.question)}</h2>
+        <ul>${drill.facts.map(line => `<li>${e(line)}</li>`).join('')}</ul>
+        ${draft.reviewing ? quote(revised ? '你的改答' : '你的首答', draft.text) : ''}
+        ${draft.first && (!draft.reviewing || revised) ? `
+          <details class="prior-attempt"><summary>对照最初的回答</summary>${quote('初稿',draft.first)}</details>` : ''}
+      </section>
+      ${draft.reviewing ? `
+      <section class="paper coach-check" aria-labelledby="self-review">
+        <h3 id="self-review" tabindex="-1">哪几步已经说清楚了？</h3>
+        <p class="meta">对照自己的原话勾选。追问随你的选择变化，不自动评分。</p>
+        ${drill.checks.map(([label], i) => `<label>
+          <input type="checkbox" value="${i}" ${draft.checks.has(i) ? 'checked' : ''}>${e(label)}</label>`).join('')}
+        <div class="coach-probe" role="status" aria-live="polite"></div>
+        <details id="example">
+          <summary>对照反例与参考答法</summary>
+          ${quote('反例',drill.weak)}<p class="why">${e(drill.why)}</p>
+          ${quote('一种答法',drill.sample)}
+        </details>
+        <div class="foot-row">
+          <button class="text-link" type="button" id="clear-coach">清空本题</button>
+          <button class="primary" type="button" id="revise">再改一版 ${arrow}</button>
+        </div>
+      </section>` : `
+      <form class="paper coach-draft" id="drill" autocomplete="off">
+        <label for="reply">${draft.first ? '把刚才的追问补进回答' : '你会怎么答？'}</label>
+        ${draft.first ? '<div class="coach-probe"></div>' :
+          '<p>先讲选了什么、放下什么，再说哪条事实让你这样选。最后说清楚怎么验收。</p>'}
+        <textarea id="reply" maxlength="1800" rows="6" placeholder="试着用三句话说清你的选择。" required></textarea>
+        <div class="foot-row">
+          ${draft.first ? '<button class="text-link" type="button" id="cancel-revision">取消修改</button>' :
+            '<button class="text-link" type="button" id="weak-answer">用一段反例试试</button>'}
+          <button class="primary" type="submit">${draft.first ? '对照两版' : '提交后自查'} ${arrow}</button>
+        </div>
+      </form>`}
+    </div>
+    <footer class="story-foot"><span>试答只保留到本次刷新，不计入面试记录</span>
+      <a class="text-link" href="#review">看两家公司的原答 ${arrow}</a></footer>`;
+
+  function focusRole() {
+    const selected = $('.drill-options [aria-pressed=true]');
+    selected.focus({preventScroll:true});
+    selected.scrollIntoView({block:'nearest',behavior:'instant'});
+  }
+  for (const button of $$('[data-drill]')) button.onclick = () => {
+    if (button.dataset.drill === activeDrill) return;
+    activeDrill = button.dataset.drill;
+    showCoach();
+    focusRole();
+  };
+  function nextProbe() {
+    const missing = drill.checks.find((_, i) => !draft.checks.has(i));
+    $('.coach-probe').innerHTML = `<small>${missing ? '先补这一步' : '再换个条件'}</small>
+      <p>${e(missing ? missing[1] : drill.probe)}</p>`;
+  }
+  function focusReply() {
+    const reply = $('#reply');
+    reply.focus({preventScroll:true});
+    reply.setSelectionRange(reply.value.length,reply.value.length);
+    reply.scrollIntoView({block:'center', behavior:'instant'});
+  }
+  function showChecks() {
+    draft.reviewing = true;
+    showCoach();
+    $('#self-review').focus({preventScroll:true});
+    // Keep the feedback above the fixed navigation on a narrow screen.
+    const mobile = matchMedia('(max-width:900px)').matches;
+    $('.coach-check').scrollIntoView({block:mobile ? 'start' : 'nearest', behavior:'instant'});
+  }
+  if (!draft.reviewing) {
+    const reply = $('#reply');
+    reply.value = draft.text;
+    reply.oninput = () => {
+      draft.text = reply.value;
+      reply.setCustomValidity('');
+      if ($('#weak-answer')) $('#weak-answer').hidden = Boolean(reply.value.trim());
+    };
+    if (draft.first) {
+      nextProbe();
+      $('#cancel-revision').onclick = () => {
+        draft.text = draft.submitted;
+        showChecks();
+      };
+    } else {
+      $('#weak-answer').hidden = Boolean(reply.value.trim());
+      $('#weak-answer').onclick = () => {
+        reply.value = drill.weak;
+        reply.oninput();
+        focusReply();
+      };
+    }
+    $('#drill').onsubmit = event => {
+      event.preventDefault();
+      if (!reply.value.trim() || reply.value.trim() === draft.submitted) {
+        reply.setCustomValidity(draft.first ? '请先改写回答，或取消修改。' : '请先写一句你的选择。');
+        reply.reportValidity();
+        return;
+      }
+      draft.text = draft.submitted = reply.value.trim();
+      draft.first ||= draft.text;
+      draft.checks.clear();
+      showChecks();
+    };
+    return;
+  }
+  nextProbe();
+  for (const check of $$('.coach-check input')) check.onchange = () => {
+    if (check.checked) draft.checks.add(Number(check.value));
+    else draft.checks.delete(Number(check.value));
+    nextProbe();
+  };
+  $('#revise').onclick = () => {
+    draft.reviewing = false;
+    showCoach();
+    focusReply();
+  };
+  $('#clear-coach').onclick = () => {
+    if (!confirm('清空本题的首答、改答和自查？其他岗位练习仍会保留。')) return;
+    coachDrafts.delete(activeDrill);
+    showCoach();
+    focusReply();
+  };
+}

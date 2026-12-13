@@ -196,8 +196,8 @@ class PracticeCaseImportTests(unittest.TestCase):
             file = str(Path(folder) / "interviews.json")
             fresh = api.InterviewStore(file)
             self.assertTrue(fresh.seed_practice_archive())
-            self.assertEqual(len(fresh.workspace()["applications"]), 3)
-            self.assertEqual(len(fresh.list()), 5)
+            self.assertEqual(len(fresh.workspace()["applications"]), 5)
+            self.assertEqual(len(fresh.list()), 7)
             record = fresh.get("a-growth-r2")
             question = record["review"]["questions"][1]
             fresh.add_question_attempt(record["id"], question["question_id"], question["advice_id"], "",
@@ -211,6 +211,17 @@ class PracticeCaseImportTests(unittest.TestCase):
             reopened.replace_all([])
             self.assertFalse(reopened.seed_practice_archive())
             self.assertEqual(reopened.list(), [])
+
+    def test_replay_respects_the_selected_coaching_mode(self):
+        from core.practice_cases import practice_catalog
+        before = self.archive.read_bytes()
+        for key, mode in [("support-r1", "pm"), ("a-growth-r1", "general")]:
+            case = {**practice_catalog()[key], "practice_case_id": key,
+                    "coaching_mode": mode, "include_practice_review": True}
+            code, data = self.request("POST", "/api/interviews", case)
+            self.assertEqual(code, 400, data)
+            self.assertIn("复盘方式", data["error"])
+        self.assertEqual(before, self.archive.read_bytes())
 
     def test_mismatched_historical_citations_are_not_imported(self):
         from core.practice_cases import CASE_DIR, practice_catalog

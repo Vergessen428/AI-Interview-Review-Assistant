@@ -693,6 +693,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
     },
     "id": "demo1",
     "application_id": "builtin-demo",
+    "coaching_mode": "auto",
     "jd_profile": {
       "profile_version": "jd-profile-1.0",
       "jd_hash": "fd41732fc8d7287855066902",
@@ -768,6 +769,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
     "has_review": true,
     "review_stale": false,
     "needs_review_evidence": false,
+    "coaching_mode": "auto",
     "notes_only": false,
     "preview_question": "",
     "action_count": 2,
@@ -780,8 +782,12 @@ window.AUTUMN_SAMPLE_REVIEW = {
   },
   "memory": {
     "memory_version": "1.4",
-    "report_version": "769c8f3f1b81514aef09ae55808b3b96939ae2604bff881977c49fb86ad58c8b",
+    "report_version": "2b0b612732b181ce01185111522589a368b3ff5729e7c334038d5c1cd4bbd65f",
     "reviewed_interviews": 1,
+    "coaching_modes": {
+      "general": 0,
+      "pm": 1
+    },
     "scope": "practice",
     "scope_counts": {
       "personal": 0,
@@ -983,6 +989,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
       {
         "action_id": "action-ef20584c3db05ed33a5b",
         "target_key": "",
+        "source_question": "",
         "source_gap_ids": [],
         "action": "用北极星+护栏指标重写这个项目的成功定义",
         "reason": "这是一项可选练习，其依据尚缺本题的候选人原话。",
@@ -1022,6 +1029,7 @@ window.AUTUMN_SAMPLE_REVIEW = {
       {
         "action_id": "action-af078510100c7c684ed4",
         "target_key": "",
+        "source_question": "",
         "source_gap_ids": [],
         "action": "补齐项目关键数字并做一版量化结果收尾",
         "reason": "这是一项可选练习，其依据尚缺本题的候选人原话。",

@@ -70,7 +70,7 @@ def _round(record):
 def casebook_fixture():
     with tempfile.TemporaryDirectory() as directory:
         store = InterviewStore(str(Path(directory) / "interviews.json"))
-        store.seed_practice_archive()
+        store.seed_practice_archive(include_general=False)
         archive = store.archive_snapshot()
     rows = archive["interviews"]
     teams = {item["id"]: item["team"] for item in archive["applications"]}

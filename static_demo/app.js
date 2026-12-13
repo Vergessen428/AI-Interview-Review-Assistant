@@ -41,11 +41,11 @@ modal.addEventListener('click', event => {
   if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) modal.close();
 });
 $('#about').onclick = () => openPanel('这份演示是怎么做的？', `
-  <p>五场面试、三个岗位申请，全部是合成练习。你可以查看 25 道原题，也可以自己重答。</p>
+  <p>五场产品岗面试共 25 道原题。先听两家公司如何追问同一种选择，也可以换成运营、项目或开发岗位练一次。所有材料均为合成示例。</p>
   <ol class="process">
     <li><strong>模型读问答</strong><p>逐题评语来自仓库已保存的 Gemini 复盘。打开任意一场，能看到原问、候选人首答、追问和后续补答。</p></li>
     <li><strong>程序核对原文</strong><p>核对说话人、题目和行号后，按量表重算训练分。两场都有同一项能力标签，只能作为比较线索。</p></li>
-    <li><strong>你来检验建议</strong><p>数字题按算例规则即时反馈，开放题对照原话自查。试答不会改写历史面试，也不能证明下一场一定答对。</p></li>
+    <li><strong>你来检验建议</strong><p>数字题按算例反馈。换岗练习根据你的自查结果展示预设追问，不会自动给文字评分。试答不会改写历史面试，也不能证明下一场一定答对。</p></li>
   </ol>
   <small>本页不调用模型，不发送输入。草稿和试答只在本页内存中保留，刷新即清空。对照版本 ${e(algorithm)}。</small>
   <div class="foot-row"><a class="text-link" href="#materials">体验单场手记录入 ${arrow}</a></div>`);
@@ -123,6 +123,73 @@ function transferSource() {
   return chapter && chapterItem(chapter)?.after;
 }
 
+// These are two different questions, selected by an editor. They are not
+// observations of progress. Derive the displayed wording from each transcript.
+function showDecisions() {
+  const examples = window.AUTUMN_DEMO_DATA.decisions.flatMap(item => {
+    const round = byID.get(item.round);
+    const question = round?.questions.find(q => q.question_id === item.question);
+    const answer = question?.turns.find(t => t.stage === 'first_answer' && t.role === 'candidate');
+    if (!answer) return [];
+    const followup = question.turns.find(t => t.role === 'interviewer' && t.stage === 'follow_up');
+    const supplement = question.turns.find(t => t.stage === 'supplement' && t.role === 'candidate');
+    if (!followup || !supplement || !supplement.text.includes(item.proof)) return [];
+    const start = answer.text.indexOf(item.from);
+    const key = answer.text.indexOf(item.decision, start);
+    if (start < 0 || key < start) return [];
+    const quote = answer.text.slice(start, key) + item.decision;
+    const lines = round.transcript.split('\n');
+    if (!lines[answer.line-1]?.includes(quote) || !lines[supplement.line-1]?.includes(item.proof)) return [];
+    return [{round, question, answer, supplement, item, context:answer.text.slice(start, key)}];
+  });
+  content.innerHTML = `
+    <section class="cover decision-cover" aria-labelledby="headline">
+      <div class="cover-copy">
+        <div class="eyeline"><span></span>跨公司复盘 <i></i>合成案例</div>
+        <h2 id="headline">讲项目，先说清你的取舍</h2>
+        <p>一位问谁做了决定，另一位问你为什么改主意。<br>看两段首答，再用运营、项目交付或开发场景练一次。</p>
+        <div class="row-links">
+          <a href="#review/coach" class="primary">换个岗位试答 ${arrow}</a>
+          <a href="#review/opening" class="text-link">看三轮面试回放 ${arrow}</a>
+        </div>
+      </div>
+    </section>
+    ${examples.length === 2 ? `
+    <div class="decision-label"><h3>两道不同的项目题</h3>
+      <small>选自两场产品岗面试，供练习对照</small></div>
+    <section class="decision-pair" aria-label="两家公司的不同原问">
+      ${examples.map(({round, question, answer, context, item}, i) => `
+        <article class="paper">
+          <div class="line-head">
+            <span class="eyeline">${e(titleOf(round))}</span>
+            <time>${e(round.date.slice(5).replace('-', '.'))}</time>
+          </div>
+          <h3>${e(question.question)}</h3>
+          <blockquote>
+            <small>候选人首答节选 · 第 ${answer.line} 行</small>
+            <p>${e(context)}<mark>${e(item.decision)}</mark></p>
+          </blockquote>
+          <button type="button" class="text-link" data-exchange="${i}">看原问与后续追问 ↗</button>
+        </article>`).join('')}
+    </section>
+    <section class="lesson decision-tip">
+      <div><h3>下一次，把追问里的证据提前说</h3>
+        <p>两次首答都交代了取舍，随后都被问到效果。讲到排班表时，可以提前说出补答里的这句「${e(examples[0].item.proof)}」。</p>
+      </div>
+      <button type="button" class="source" id="decision-proof">核对补答 ↗</button>
+    </section>` : '<p class="paper">对照原话暂时无法核实。仍可进入换岗试答，或从面试档案查看单场问答。</p>'}
+    <footer class="story-foot">
+      <span>合成练习 · 试答刷新即清空</span>
+      <a href="#growth" class="text-link">查看五场成长报告 ${arrow}</a>
+    </footer>`;
+  const show = ({round,question,answer}, turn=answer) =>
+    openExchange({interview_id:round.id, question_id:question.question_id, line:turn.line});
+  for (const button of $$('[data-exchange]')) button.onclick = () => show(examples[button.dataset.exchange]);
+  const proof = $('#decision-proof');
+  if (proof) proof.onclick = () => show(examples[0], examples[0].supplement);
+}
+
+
 function showStory(id) {
   const current = chapters.find(ch => ch.id === id) || chapters[0];
   const item = chapterItem(current);
@@ -196,8 +263,9 @@ function renderGrowth(asOf) {
     <section class="lesson growth-lesson" aria-labelledby="practice-title"></section>
     <div id="observations"></div>
     ${pending.length ? `<section class="paper boundary">
-      <h3>另外两场，为什么没算进去？</h3>
-      <p>商业化组问月付方案，乙公司问次日留存。两场都涉及实验，但原问和判断条件变了。它们可以拿来练迁移，不能仅凭同一能力标签就判定进步或复发。</p>
+      <h3>后两场换了问题，还能拿来练什么？</h3>
+      <p>商业化组问月付方案，乙公司问次日留存。两场涉及的实验条件不同，无法直接判断前面的进步是否保持。两位面试官还分别问了项目取舍，可以对照回答，练习怎样说清个人决策。</p>
+      <a class="text-link" href="#review">看两家公司如何问项目取舍 ${arrow}</a>
       <div class="row-links">${pending.map(r => `<a class="text-link" href="${linkFor(r,r.questions[1])}">${e(titleOf(r))} ↗</a>`).join('')}</div>
     </section>` : ''}`;
   for (const item of items) {
@@ -367,22 +435,25 @@ function render(route, restoring = false) {
   const pages = {review: '面试复盘', research: '面经资料库', growth: '成长报告', resume: '简历库'};
   const round = page === 'case' && byID.get(id);
   const transfer = page === 'review' && id === 'transfer' && transferSource();
+  const coach = page === 'review' && id === 'coach';
+  const chapter = page === 'review' && chapters.find(ch => ch.id === id);
   const view = Object.hasOwn(pages, page) ? page : 'review';
-  const title = round ? titleOf(round) : transfer ? '换个条件再答' : page === 'materials' ? '单场手记' : pages[view];
+  const title = round ? titleOf(round) : transfer ? '换个条件再答' : coach ? '换个岗位试答'
+    : chapter ? '三轮面试回放' : page === 'materials' ? '单场手记' : pages[view];
   const workbench = $('#return-app');
   if (!workbench.hidden) {
     workbench.href = round ? '../#practice/' + round.id : '../';
     workbench.textContent = round ? '带入工作台' : '打开工作台';
   }
   $('#page-title').textContent = title;
-  document.title = title + ' · 秋招助手';
+  document.title = title + ' · 面试教练';
   for (const el of $$('.nav a, #round-list a')) {
     if (el.dataset.view === view || (round && el.dataset.round === round.id)) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   }
   const back = $('#back');
-  back.hidden = !round && view === 'review' && page !== 'materials' && (!id || id === 'opening');
-  back.textContent = '← ' + (history.state?.fromLabel || (transfer ? '返回三面的验证' : '返回三轮回放'));
+  back.hidden = !round && view === 'review' && page !== 'materials' && !chapter && !transfer && !coach;
+  back.textContent = '← ' + (history.state?.fromLabel || (transfer ? '返回三面的验证' : '返回面试复盘'));
   back.onclick = () => history.state?.from ? history.back() : go(transfer ? 'review/check' : 'review', true);
   if (round) renderCase(round, part);
   else if (transfer) showTransfer(transfer);
@@ -390,7 +461,9 @@ function render(route, restoring = false) {
   else if (page === 'research') renderResearch();
   else if (page === 'resume') renderResume();
   else if (page === 'materials') renderMaterials();
-  else showStory(id);
+  else if (chapter) showStory(id);
+  else if (coach) showCoach();
+  else showDecisions();
   if (!restoring) $('#page-title').focus({preventScroll:true});
   window.scrollTo({top: restoring ? history.state?.y || 0 : 0, behavior:'instant'});
 }
@@ -409,7 +482,7 @@ function go(to, replace = false) {
     history.replaceState({...history.state, y:window.scrollY}, '', '#' + from);
     const previousChapter = chapters.find(ch => chapterLink(ch.id) === '#' + from);
     const fromLabel = previousChapter ? '返回' + previousChapter.nav : from === 'review/transfer' ? '返回换题练习'
-      : from.startsWith('review') ? '返回三轮回放'
+      : from === 'review/coach' ? '返回换岗试答' : from.startsWith('review') ? '返回面试复盘'
       : from.startsWith('case/') ? '返回单场复盘' : '返回' + $('#page-title').textContent;
     history.pushState({from, fromLabel}, '', '#' + to);
   }

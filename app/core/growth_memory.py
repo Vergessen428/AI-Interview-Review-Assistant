@@ -1,4 +1,4 @@
-"""Deterministic, compact long-term memory for the PM interview coach.
+"""Deterministic, compact long-term memory for the interview coach.
 
 All aggregation here is plain, reproducible Python (no model calls): recurring
 weaknesses are counted by a controlled tag, score comparisons use shared
@@ -239,7 +239,7 @@ def _outcome_signal(reviewed: List[Dict[str, Any]], comparable: str) -> Dict[str
             continue
         review = interview.get("review") or {}
         summary = review.get("score_summary") or {}
-        if summary.get("score_scope") == "dimensions_only":
+        if review.get("coaching_mode") == "general" or summary.get("score_scope") == "dimensions_only":
             continue
         try:
             score = float(summary.get("coach_score"))
@@ -420,7 +420,7 @@ def report_source_version(interviews, gap_overrides):
             "id", "application_id", "date", "created_at", "company", "role", "round_name", "outcome", "outcome_source", "transcript",
         )}
         fields["review"] = {key: review.get(key) for key in (
-            "summary", "schema_version", "scored_by", "score_summary", "gaps", "skill_diagnosis", "action_plan", "action_checks",
+            "summary", "schema_version", "coaching_mode", "scored_by", "score_summary", "gaps", "skill_diagnosis", "action_plan", "action_checks",
         )}
         fields["questions"] = [
             {key: value for key, value in question.items() if key != "attempts"}
@@ -481,6 +481,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
     validation_rows: List[Dict[str, Any]] = []
     timeline: List[Dict[str, str]] = []
     scoring_identities = set()
+    coaching_modes = {"general": 0, "pm": 0}
     has_unknown_scoring = False
 
     for interview in reviewed_sorted:
@@ -495,9 +496,14 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
             "updated_at": str(interview.get("updated_at", "")),
             "review_schema_version": str(review.get("schema_version", "legacy_unknown")),
         })
+        # Legacy reviews were generated with the PM framework. A general interview
+        # contributes evidence and actions, never an observation on that rubric.
+        general = review.get("coaching_mode") == "general"
+        coaching_modes["general" if general else "pm"] += 1
         identity, complete = _scoring_identity(review)
-        scoring_identities.add(identity)
-        has_unknown_scoring = has_unknown_scoring or not complete
+        if not general:
+            scoring_identities.add(identity)
+            has_unknown_scoring = has_unknown_scoring or not complete
         turns = transcript_turns(str(interview.get("transcript") or ""))
         locate = performance_quote_locator(interview.get("transcript"))
         for gap in review.get("gaps") or []:
@@ -528,7 +534,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
                 source = existing
             if isinstance(gap.get("same_issue_as"), dict):
                 group["_links"].append((source, gap["same_issue_as"]))
-        for skill in review.get("skill_diagnosis") or []:
+        for skill in (() if general else review.get("skill_diagnosis") or []):
             skill_id = str(skill.get("skill_id", "")).strip()
             if skill_id not in PM_SKILL_DIMENSIONS:
                 continue
@@ -574,6 +580,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
                 open_actions.append({
                     "action_id": str(action.get("id", ""))[:100],
                     "target_key": target_key,
+                    "source_question": str(action.get("source_question") or "")[:600],
                     "source_gap_ids": list(action.get("source_gap_ids") or []),
                     "action": str(action.get("action", ""))[:500],
                     "reason": str(action.get("reason", ""))[:700],
@@ -644,6 +651,7 @@ def build_candidate_memory(interviews: List[Dict[str, Any]], gap_overrides: Dict
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "report_version": report_source_version(interviews, gap_overrides),
         "reviewed_interviews": len(reviewed),
+        "coaching_modes": coaching_modes,
         "scope": scope,
         "scope_counts": counts,
         "stale_review_count": sum(1 for item in interviews if item.get("review_stale")),

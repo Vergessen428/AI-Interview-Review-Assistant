@@ -1,0 +1,102 @@
+/* Coaching starts from one answer. History and assessment stay accessible on demand. */
+.coach-mode {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px;
+  border-bottom:1px solid var(--soft); padding:0 0 15px; margin-bottom:4px;
+}
+.coach-mode label {margin:0; color:var(--ink)}
+.coach-mode select {width:auto; flex-shrink:0; padding:8px 26px 8px 12px; font-size:14px}
+.coach-mode small {max-width:42em; color:var(--muted); line-height:1.65}
+#coach-today {
+  min-width:0; padding:clamp(20px,2vw,32px); border:1px solid #d7d4c4; border-radius:13px;
+  background:linear-gradient(145deg,#fffef8 50%,#f9f3e6); box-shadow:var(--shadow);
+  display:flex; flex-direction:column; align-items:start; justify-content:center;
+}
+#coach-today[hidden], #home-growth[hidden], #round-lead[hidden], #workshop [hidden] {display:none}
+.today-caption, .workshop-top span, .workshop-question small {
+  display:flex; gap:10px; align-items:center; font-size:12px; font-weight:670; letter-spacing:.05em; color:#924124;
+}
+.today-caption::before {content:""; width:21px; border-top:2px solid #be714f}
+#coach-today h3 {font:700 clamp(23px,1.84vw,30px)/1.45 var(--headline); color:var(--ink); margin:13px 0 8px}
+#coach-today p {font-size:16px; line-height:1.85; color:#45554d; margin:0 0 22px}
+.today-commands,.workshop-nav,.training-save-row,.training-next-scene {
+  display:flex; align-items:center; gap:12px 20px; flex-wrap:wrap;
+}
+#coach-today .today-try {display:inline-block; padding:11px 19px; font-size:14px; font-weight:650; line-height:1.5; text-decoration:none; color:white; background:var(--teal-dark); border-radius:7px; border:0; cursor:pointer}
+#coach-today .today-try:hover {background:#32644e}
+.home-board:has(#coach-today:not([hidden])) .home-feature-copy {width:96%}
+.home-board:has(#coach-today:not([hidden])) #home-headline {font-size:clamp(24px,1.9vw,32px); line-height:1.47; max-width:21em; overflow:hidden; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical}
+.home-board:has(#coach-today:not([hidden])) .home-feature::after {background:linear-gradient(99deg,#203e33 18%,#203e33e8 55%,#213e3477)}
+#round-lead:not([hidden]) {display:block; margin-bottom:16px}
+#round-lead .practice-lead {box-shadow:none}
+#round-lead .practice-main h4 {font-size:clamp(21px,1.75vw,28px)}
+#round-lead .practice-step {color:#66503c}
+#round-lead .practice-commands {gap:8px 16px}
+#round-lead .scenario-start {background:var(--teal-dark); color:white}
+#round-lead .scenario-start:hover {background:var(--teal)}
+#round-lead .practice-history {font-size:13px; line-height:1.5}
+#round-actions {scroll-margin-top:14px}
+#round-actions .action-item {border:1px solid var(--line); background:var(--paper); border-radius:10px; padding:20px; gap:12px; scroll-margin-top:20px}
+#round-actions .action-item>div {min-width:0}
+#round-actions .action-item strong {font-size:17px; line-height:1.6}
+#round-actions .action-verification {display:grid; gap:10px; padding:0; margin-top:12px; border:0; background:transparent}
+#round-actions .action-verification small, #round-actions .action-verification input, #round-actions .action-verification select {font-size:13px; line-height:1.65}
+#round-actions .action-verification textarea {font-size:15px; background:white; min-height:94px; line-height:1.7; padding:12px}
+#round-actions .training-progress {color:#234e3f; font-weight:650; font-size:14px; margin-top:4px}
+#round-actions .training-save-row {justify-content:space-between; gap:8px}
+#round-actions .training-save-row select {width:auto; min-height:38px; padding:5px 24px 5px 10px}
+#round-actions .training-save-row button {background:var(--teal-dark); color:white; font-size:14px; min-height:40px; padding-inline:16px}
+.coach-status {font-size:13px; color:var(--muted); cursor:pointer; padding-top:5px}
+.coach-status>*:not(summary) {margin-top:9px}
+.coach-status .training-attempts small {display:block; white-space:pre-wrap; overflow-wrap:anywhere}
+.training-next-scene {justify-content:space-between; border-top:1px solid var(--line); padding-top:12px; margin-top:18px}
+#round-actions .training-next-scene>span {font-size:14px; color:#66503c}
+#workshop {
+  width:min(710px,calc(100vw - 28px)); max-height:88vh; max-height:88dvh; margin:auto; padding:0;
+  border:1px solid #dad7c9; border-radius:17px; background:#fffdf7; color:var(--ink); overscroll-behavior:contain;
+  box-shadow:0 30px 95px #09271b40; overflow-y:auto; overflow-wrap:anywhere;
+}
+#workshop::backdrop {background:rgba(8,30,25,.55)}
+.workshop-top {display:flex; align-items:center; justify-content:space-between; padding:12px 5%; position:sticky; top:0; background:var(--paper); z-index:1; border-bottom:1px solid var(--soft)}
+#workshop-close {width:38px; height:38px; border:0; border-radius:50%; font:400 24px/1 system-ui; color:var(--teal-dark); background:#e9ede3; cursor:pointer}
+#workshop-body {padding:18px 5% 28px}
+#workshop-title {font:700 clamp(22px,2vw,28px)/1.4 var(--headline); margin:0 0 18px}
+.workshop-question {border-radius:10px; background:#edf2e9; padding:17px 20px}
+.workshop-question small {color:#486650}
+.workshop-question p {font-size:17px; font-weight:600; line-height:1.75; margin:6px 0 0}
+.workshop-source,.workshop-history {font-size:13px; color:var(--muted); margin:11px 0 17px; line-height:1.7}
+#workshop summary {cursor:pointer; color:var(--teal-dark); width:fit-content}
+.workshop-source small {display:block; margin-top:6px}
+.workshop-source p {margin:0}
+#workshop label {color:var(--ink); line-height:1.7; font-size:15px}
+#workshop textarea {display:block; width:100%; font-size:16px; line-height:1.7; min-height:126px; margin:8px 0 12px; background:white; resize:vertical}
+.workshop-nav {gap:10px 16px; color:var(--muted)}
+.workshop-error {color:var(--red); margin:5px 0 0; font-size:14px}
+.workshop-pair {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; scroll-margin-top:70px}
+.workshop-pair section {padding:14px 16px; border-radius:9px; background:white; border:1px solid var(--line)}
+.workshop-pair section+section {background:#fbf3e4}
+.workshop-pair strong {font-size:13px; color:var(--teal-dark)}
+.workshop-pair p,.workshop-history blockquote {white-space:pre-wrap; font-size:15px; line-height:1.7; margin:6px 0 0}
+.workshop-checks {margin:18px 0 8px; padding:0; border:0; min-width:0}
+.workshop-checks legend {font-weight:650; font-size:15px; padding:0}
+#workshop .workshop-checks label {display:flex; align-items:center; margin:6px 0; font-size:14px; gap:10px; font-weight:450; cursor:pointer}
+#workshop input[type=checkbox] {width:17px; height:17px; min-height:0; accent-color:var(--teal-dark); flex-shrink:0}
+.workshop-checks p {font-size:13px; line-height:1.6; color:#94502d; margin:10px 0}
+.memory-grid:not(:has(#specialist-skills:not([hidden]))) {grid-template-columns:minmax(0,1fr)}
+@media(max-width:720px) {
+  #round-lead .practice-commands {padding:0 16px 15px; gap:6px 14px; margin-top:10px}
+  #round-actions .action-item {padding:12px; gap:6px}
+  .workshop-pair {grid-template-columns:1fr}
+  #coach-today .today-try {font-size:13px}
+  #coach-today p, .workshop-question p {font-size:15px}
+  .coach-mode select {flex:1}
+  .workshop-top {padding-block:7px}
+}
+#coach-today {align-self:stretch}
+.workshop-heading {display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:16px}
+.workshop-heading #workshop-title {margin:0}
+#workshop .workshop-topics {max-width:155px; min-height:36px; font-size:13px; padding:6px 24px 6px 10px; color:var(--teal-dark)}
+#home-context {display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden}
+@media (max-width:720px) {
+  .workshop-heading {margin-bottom:12px}
+  #workshop .workshop-topics {width:auto}
+}

@@ -27,7 +27,7 @@ function setupCaseImport() {
     exampleReview.download = download.download.replace(/\.txt$/, '-示例复盘.md');
     fill.textContent = existing.length ? '打开已录入档案' : '带入这场档案';
     hint.textContent = existing.length ? '这场练习已录入，可以查看原档或下载示例原文。'
-      : '原稿保存后会带入历史示例复盘，无需调用模型。修改材料后请重新复盘。';
+      : '原稿保存后会带入示例复盘，无需调用模型。修改材料后请重新复盘。';
   }
 
   async function loadCatalog() {
@@ -39,7 +39,7 @@ function setupCaseImport() {
       if (!response.ok) throw Error('练习档案暂时无法读取，请收起后再展开。');
       cases = await response.json();
       select.replaceChildren(...cases.map(item => new Option(
-        [item.company, item.team, item.round_name, item.date].join(' · '), item.id)));
+        [item.company, item.role, item.team, item.round_name, item.date].filter(Boolean).join(' · '), item.id)));
     } catch (error) {
       hint.textContent = error.message;
     } finally {
@@ -71,7 +71,7 @@ function setupCaseImport() {
         if (!transcript) throw Error('这份练习缺少逐字稿。');
       }
       if (!active()) return;
-      const hasDraft = interviewFields.some(name => name === 'status'
+      const hasDraft = interviewFields.some(name => name === 'coaching_mode' ? field(name).value !== 'auto' : name === 'status'
         ? field(name).value !== '待复盘' : Boolean(field(name).value.trim())) ||
         app.selectedAudio || app.noteQuestions.length || app.applicationId || app.resumeId;
       if (hasDraft && !window.confirm('当前页已有草稿。放下这份草稿，打开所选练习档案？')) return;
